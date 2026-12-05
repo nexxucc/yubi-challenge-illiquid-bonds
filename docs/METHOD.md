@@ -4,6 +4,8 @@ Equations and parameters are frozen in `docs/contracts/model_spec.md`; this page
 
 ## Information set
 A value for (t, ISIN) uses trades dated strictly before t and the CCIL zero curve of day t (end-of-day valuation). If day t has no curve, the latest earlier curve. Filter only, never the smoother.
+- **Static terms are point-in-time.** A valuation run ignores NSE bond reports dated after its latest valuation date, so a report published later (for example a corrected maturity or coupon frequency) cannot change an earlier valuation. For a single-date run, such as the default run, this means no report dated after the valuation date is used. The walk-forward evaluation uses the final terms from all reports; later NSE corrections touch about 10 of the 3,331 in-scope bonds.
+- **Dates after the last curve.** A valuation date later than the last CCIL curve in the input is valued on the last available curve. Its interval does not widen for the calendar gap.
 
 ## Data facts
 On the cleaned panel (`research/data/build.py`: 114,516 ISIN-days, 3,331 ISINs), the gap between consecutive trades of the same bond is 2 trading sessions at the median, 25 at the 90th percentile and 188 at the 99th.

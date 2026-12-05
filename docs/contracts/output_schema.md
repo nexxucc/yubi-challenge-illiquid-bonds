@@ -36,6 +36,10 @@ Invariants: lo95 ≤ lo90 ≤ point ≤ hi90 ≤ hi95 (spread and price); every 
 
 **Information set.** Every number for (t, isin) uses only data dated < t (real-time filter; never the smoother). Exception (user decision 2026-12-05, EOD valuation): the CCIL curve of day t itself may be used (curve_lag=0); if day t has no curve, use the latest curve dated < t, never a later one. Trades dated t (any bond) are never used.
 
+**Static terms are point-in-time.** In a run, an NSE bond report whose file-name date is after the latest valuation_date of the run is ignored (counted on stderr: `bond report: after valuation date, ignored: N`); terms are merged from the remaining reports. For a single-date run, as in the default run, no report dated after the valuation date is used. The walk-forward evaluation (`engine eval`) uses the final terms from all reports; later NSE corrections touch about 10 of the 3,331 in-scope bonds.
+
+**Valuation dates after the last curve.** A valuation_date later than the last CCIL curve in the input is valued on the last available curve, and its interval does not widen for the calendar gap.
+
 **Invariants (tested in tests/invariants.rs and asserted by the research pipeline):**
 - I1 header and column order exactly as the table above.
 - I2 one output row per request row; `valuation_date`/`isin` echo the request.
@@ -45,5 +49,5 @@ Invariants: lo95 ≤ lo90 ≤ point ≤ hi90 ≤ hi95 (spread and price); every 
 - I6 repricing: clean_price equals the price of ytm_pct under the bond's ACT/365 annual-effective convention within 1e-6.
 - I7 ytm_pct equals CCIL zero (interpolated per `model_spec.md`) + spread_bp/100 consistently with I6.
 - I8 determinism: two runs on the same input give byte-identical output.
-- I9 no-lookahead: appending trades dated ≥ t, or CCIL curves dated > t, does not change any row for date t.
+- I9 no-lookahead: appending trades dated ≥ t, CCIL curves dated > t, or NSE bond reports dated after the run's latest valuation date, does not change any row for date t.
 - I10 bad input rows (unparseable, NaN, missing columns) are skipped and counted on stderr; the binary never panics.

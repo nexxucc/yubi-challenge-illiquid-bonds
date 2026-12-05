@@ -26,7 +26,7 @@ Order all report rows by (report date, row order in file). For each field take t
 - `issuer_code` = ISIN chars 1–7 (stable across issuer renames; 822 ISINs show >1 name spelling).
 - `issuer_type` ∈ PSU, HFC, BANK, NBFC, OTHER: ordered regexes on the upper-cased name, first match wins (`research/data/issuers.py`). PSU = central public sector only; state-government bodies are OTHER.
 - `tax_free` = Sectype ∈ {PF, IF} **or** upper(Issue Desc) matches `TAX.?FREE|(?:\b|\d)TF(?:[^A-Z]|$)` (TF not followed by a letter, so the tickers TFCI/TFBL/TFSIL do not match).
-Terms are contractual, so all reports are merged (not as-of). Note: 4,222 of 83,447 in-scope rows from 2024 on trade before the first month-end report that lists their ISIN.
+This research table merges all reports (final terms), and so does the engine's walk-forward evaluation; later NSE corrections touch about 10 of the 3,331 in-scope bonds. The engine's valuation run is point-in-time: it ignores reports dated after the run's latest valuation date (`output_schema.md`, Information set). Note: 4,222 of 83,447 in-scope rows from 2024 on trade before the first month-end report that lists their ISIN.
 
 Columns of `static.parquet`: `isin, issuer_code, issuer_name, sectype, issue_desc, tax_free, coupon_pct, floating, daycount, coupon_freq, face_value, issue_date, maturity_date, issuer_type, credit_tier`.
 

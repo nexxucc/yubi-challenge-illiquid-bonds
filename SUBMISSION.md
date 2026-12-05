@@ -9,7 +9,7 @@ Target Commit Hash: [FILL at freeze]
 Most Indian corporate bonds do not trade on a given day (median gap between trades 2 sessions, 90th percentile 25; `docs/METHOD.md`), yet holders need a daily fair value and its uncertainty. For any (date, ISIN) we estimate clean price, yield and spread with 90%/95% intervals, coverage tested out of sample.
 
 ## 2. Solution Approach with usecase
-- **Steps.** (1) A desk places NSE trades, bond reports and CCIL curves in one folder. (2) `make run-prebuilt` or `make run` writes `out/predictions.csv`. (3) Wide intervals or non-`OK` statuses flag bonds for review.
+- **Steps.** (1) Place NSE trades, bond reports and CCIL curves in one folder. (2) `make run-prebuilt` or `make run` writes `out/predictions.csv`. (3) Wide intervals or non-`OK` statuses flag bonds for review.
 - **Spreads, not prices:** the curve absorbs rate moves; spreads move slowly.
 - **Scope:** only bonds with NSE-published terms (3,331 ISINs); others return `OUT_OF_SCOPE`.
 - **Information set:** day-t curve, trades before t.
@@ -18,14 +18,14 @@ Most Indian corporate bonds do not trade on a given day (median gap between trad
 A CLI with a CSV contract (`docs/contracts/output_schema.md`): one row per request, explicit status.
 
 ## 4. System Architecture & Technical Approach
-- **Formulation.** Spread = YTM − CCIL zero rate at residual maturity. Two scalar Kalman filters (Cortazar et al.) track each bond's level and an issuer level with tenor slope; predictive variance grows with time since the last trade (Choi et al. 2021), with a large idiosyncratic term (Collin-Dufresne et al. 1999). Bucket blend weights: fit on 2023.
+- **Formulation.** Spread = YTM − CCIL zero rate at residual maturity. Two scalar Kalman filters (Cortazar et al.) track each bond's level and an issuer level with tenor slope; predictive variance grows with time since the last trade (Choi et al. 2021), with a large idiosyncratic term (Collin-Dufresne et al. 1999). Bucket blend weights fit on 2023.
 - **Residual corrector.** Gradient-boosted trees (Ke et al. 2017), frozen after burn-in, shift the point forecast.
-- **Calibration.** Normalized conformal scores per group (liquidity bucket × market-implied credit tier), adaptive conformal inference (ACI: the level adapts online after misses; Gibbs & Candès 2021), a volatility-regime multiplier. Coverage is **approximate under drift**.
+- **Calibration.** Normalized conformal scores per liquidity × market-implied credit-tier group, adaptive conformal inference (ACI: the level adapts online after misses; Gibbs & Candès 2021), a volatility-regime multiplier. Coverage is **approximate under drift**.
 - **Engine.** Rust, zero dependencies: columnar panel, cached cash-flow schedules, issuer-parallel threads; matches Python reference outputs on 104,469 rows.
 - Grounded in 22 papers plus NSE's methodology (`docs/METHOD.md`).
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Ten invariants in `tests/invariants.rs`: lo95 ≤ lo90 ≤ point ≤ hi90 ≤ hi95 (spread and price); one row per request, no NaN/infinity; consistent price, yield and spread; byte-identical output across runs and thread counts; no look-ahead. A 92-case fuzz suite (`research/fuzz/`: malformed quoting, invalid bytes, NaN/1e300, truncated JSON) passes without panics.
+Ten invariants in `tests/invariants.rs`: lo95≤lo90≤point≤hi90≤hi95 (spread and price); one row per request, no NaN/infinity; consistent price, yield and spread; byte-identical output across runs and thread counts; no look-ahead: trades, curves or bond reports dated after the valuation date leave its rows unchanged. A 92-case fuzz suite (`research/fuzz/`: malformed quoting, invalid bytes, NaN/1e300, truncated JSON) passes, no panics.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Walk-forward: six expanding half-year folds (2024H1–2026H2), 76,697 test trades, burn-in 2022–23. Interval score: 90% Winkler score, bp (width plus miss penalties; lower is better).
@@ -44,7 +44,7 @@ Walk-forward: six expanding half-year folds (2024H1–2026H2), 76,697 test trade
 - **Disclosures:** 2026H2 coverage .882/.935 (2023-selected retune: .889, dropped); 2 of 44 liquidity × tier groups under-cover at 90%; asymmetric intervals dropped (lost on 2023; 131.66 on test); early choices saw test folds (`research/eval/SELECTION.md`).
 - **Environment:** Intel i5-1155G7 (4 cores/8 threads), 16 GB RAM, Arch Linux, Docker 29.10.1, rustc 1.100.1 (`docs/PERFORMANCE.md`).
 - **Cold build + run:** prebuilt 19.9 s (median of 3), source 85.1 s (slow link: 527 s).
-- **Throughput:** 7.0M requests (full history) in 79.1 s; per-day batch p50/p95/p99 0.93/1.75/1.89 s.
+- **Throughput:** 7.0M requests in 79.1 s; per-day batch p50/p95/p99 0.93/1.75/1.89 s.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - **Zero dependencies vs. convenience:** reproducible offline builds, hand-written parsing.
