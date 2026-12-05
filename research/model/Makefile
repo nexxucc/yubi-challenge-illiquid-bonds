@@ -27,8 +27,14 @@ c4: c3
 	$(PY) gbdt.py --base C3 --name C4 --mode frozen --burn-corr none --lag $(LAG) $(LOG)
 	$(PY) coverage.py --model C4 --lag $(LAG) $(LOG)
 
+# C5 = C4 point forecast + conformal groups with tiers 3 and 4 separate (chosen on 2023; recal.py also logs
+# the tried-and-dropped tuned variant C5grid)
+c5: c4
+	$(PY) recal.py --base C4 --name C5 --lag $(LAG) $(LOG)
+	$(PY) coverage.py --model C5 --lag $(LAG) $(LOG)
+
 # golden files + artifact constants for the engine (written to $$GOLDEN)
-golden: c4
+golden: c5
 	$(PY) golden.py
 
 # robustness check (gap-matched masking, logged as C3_masked_lag0; writes research/eval/masking_C3.md)
@@ -41,8 +47,8 @@ fit:
 	L2_POOL=isin $(PY) l2_eval.py --lag $(LAG) --fit --name L2own
 
 # calibration report for the shipped model: docs/CALIBRATION.md + docs/figures/*.png
-MODEL ?= C4
-calibration: c4 masking
+MODEL ?= C5
+calibration: c5 masking
 	$(PY) ../eval/calibration.py --model $(MODEL) --lag $(LAG)
 
-.PHONY: test baselines c1 c3 c4 golden masking fit calibration
+.PHONY: test baselines c1 c3 c4 c5 golden masking fit calibration

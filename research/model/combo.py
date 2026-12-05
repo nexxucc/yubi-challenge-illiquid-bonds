@@ -44,14 +44,17 @@ def mondrian_group(bucket: pl.Expr, tier: pl.Expr, tax_free: pl.Expr, mode: str)
     (TF = tax-free, R12 = tiers 1-2, R34 = tiers 3-4, R5 = tier 5, R0 = unranked)."""
     if mode == "bucket":
         return bucket
+    split = mode == "bucket_risk4"  # tiers 3 and 4 in separate groups (R3, R4) instead of R34
     liq = (pl.when(bucket.is_in(["g21-60", "g61+"])).then(pl.lit("g21+"))
            .when(bucket.str.starts_with("cold")).then(pl.lit("cold")).otherwise(bucket))
     risk = (pl.when(tax_free).then(pl.lit("TF")).when(tier.is_in([1, 2])).then(pl.lit("R12"))
-            .when(tier.is_in([3, 4])).then(pl.lit("R34")).when(tier == 5).then(pl.lit("R5")).otherwise(pl.lit("R0")))
+            .when(tier.is_in([3, 4]) if not split else pl.lit(False)).then(pl.lit("R34"))
+            .when(tier == 3).then(pl.lit("R3")).when(tier == 4).then(pl.lit("R4")).when(tier == 5).then(pl.lit("R5")).otherwise(pl.lit("R0")))
     return pl.concat_str(liq, risk, separator="|")
 
 
-def conformal_layer(t: pl.DataFrame, mondrian: str, window: int, gamma: float, shift: float, regime: int):
+def conformal_layer(t: pl.DataFrame, mondrian: str, window: int, gamma: float, shift: float, regime: int,
+                    regime_clip: tuple[float, float] = (0.7, 2.0)):
     """Groups, regime multiplier and (ACI) conformal quantiles. t needs day, y, mu, sigma, bucket, credit_tier,
     tax_free; every row is a score row (y known), scores used only for later days. Returns t sorted by day
     with column group, and numpy mu, final sigma, q90, q95 (q95 >= q90)."""
@@ -60,7 +63,7 @@ def conformal_layer(t: pl.DataFrame, mondrian: str, window: int, gamma: float, s
     mu, sig, y = t["mu"].to_numpy(), t["sigma"].to_numpy(), t["y"].to_numpy()
     score = np.abs(y - mu) / sig
     if regime > 0:
-        sig = sig * regime_multiplier(day, score, regime, window)
+        sig = sig * regime_multiplier(day, score, regime, window, *regime_clip)
         score = np.abs(y - mu) / sig
     if gamma > 0:
         q90 = aci(day, b, score, window, 0.10 - shift, gamma)
@@ -82,7 +85,7 @@ def main():
     ap.add_argument("--aci", type=float, default=0.0)
     ap.add_argument("--lag", type=int, default=0)
     ap.add_argument("--alpha-shift", type=float, default=0.0, help="target alpha0 = nominal - shift")
-    ap.add_argument("--mondrian", default="bucket", choices=["bucket", "bucket_risk"])
+    ap.add_argument("--mondrian", default="bucket", choices=["bucket", "bucket_risk", "bucket_risk4"])
     ap.add_argument("--incumbent", default="B1")
     ap.add_argument("--regime", type=int, default=0, help="short window (days) of pooled vol multiplier; 0 = off")
     ap.add_argument("--log", action="store_true")

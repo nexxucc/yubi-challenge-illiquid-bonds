@@ -1,4 +1,4 @@
-//! Parity with the C4 golden tail of the Python reference model. Needs the full history in `data/raw` (not committed), so it
+//! Parity with the C5 golden tail of the Python reference model. Needs the full history in `data/raw` (not committed), so it
 //! skips with a message when that directory is absent.
 
 use engine::model::{self, Target, BUCKETS};
@@ -6,16 +6,16 @@ use std::collections::HashMap;
 use std::path::Path;
 
 #[test]
-fn c4_golden_tail() {
+fn c5_golden_tail() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let raw = root.join("data/raw");
     if !raw.join("nse_cbm_trades").is_dir() {
-        eprintln!("SKIPPED c4_golden_tail: data/raw is not present");
+        eprintln!("SKIPPED c5_golden_tail: data/raw is not present");
         return;
     }
-    // C4_GOLDEN can point at the full golden file `c4_full.csv` to check every score row, burn-in included.
-    let path = std::env::var_os("C4_GOLDEN")
-        .map_or_else(|| root.join("tests/golden/c4_tail.csv"), Into::into);
+    // C5_GOLDEN can point at the full golden file `c5_full.csv` to check every score row, burn-in included.
+    let path = std::env::var_os("C5_GOLDEN")
+        .map_or_else(|| root.join("tests/golden/c5_tail.csv"), Into::into);
     let golden = std::fs::read_to_string(path).unwrap();
     let mut lines = golden.lines();
     let cols: Vec<&str> = lines.next().unwrap().split(',').collect();

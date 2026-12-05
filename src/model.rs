@@ -1,4 +1,4 @@
-//! Frozen model C3 (model_spec v1.9, model C4): own-bond filter + pooled issuer filter, stacked by
+//! Frozen model C5 (model_spec v2.0): own-bond filter + pooled issuer filter, stacked by
 //! liquidity bucket, regime-scaled sigma, then conformal intervals. One pass over trading days: for each day, predict from state built on
 //! earlier days only, then absorb that day's rows. No-lookahead holds by construction.
 
@@ -105,15 +105,16 @@ fn gap_bucket(gap: Option<u32>) -> usize {
     }
 }
 
-/// Conformal group (§6.2): coarse liquidity × risk (TF, R12, R34, R5, R0).
+/// Conformal group (§6.2): coarse liquidity × risk (TF, R12, R3, R4, R5, R0).
 fn conformal_group(bucket: usize, tier: i32, tax_free: bool) -> usize {
     let liq = [0, 1, 2, 3, 3, 4, 4][bucket];
     let risk = match tier {
         _ if tax_free => 0,
         1 | 2 => 1,
-        3 | 4 => 2,
-        5 => 3,
-        _ => 4,
+        3 => 2,
+        4 => 3,
+        5 => 4,
+        _ => 5,
     };
     liq * RISK_GROUPS + risk
 }
@@ -542,8 +543,10 @@ mod tests {
         assert_eq!(gap_bucket(None), COLD);
         assert_eq!(gap_bucket(Some(5)), 1);
         assert_eq!(gap_bucket(Some(500)), 4);
-        assert_eq!(conformal_group(4, 5, false), 3 * 5 + 3);
-        assert_eq!(conformal_group(6, 2, true), 4 * 5);
-        assert_eq!(conformal_group(0, 0, false), 4);
+        assert_eq!(conformal_group(4, 5, false), 3 * 6 + 4);
+        assert_eq!(conformal_group(6, 2, true), 4 * 6);
+        assert_eq!(conformal_group(0, 0, false), 5);
+        assert_eq!(conformal_group(0, 3, false), 2);
+        assert_eq!(conformal_group(0, 4, false), 3);
     }
 }

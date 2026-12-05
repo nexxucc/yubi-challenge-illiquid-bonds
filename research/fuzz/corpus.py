@@ -227,6 +227,8 @@ def cases() -> list[Case]:
 
 
 def build(case: Case, src: Path, dst: Path) -> None:
+    if dst.is_symlink():
+        raise ValueError(f"target {dst} is a symlink")
     src, dst = src.resolve(), dst.resolve()
     if src == dst or src in dst.parents or dst in src.parents:
         raise ValueError(f"source {src} and target {dst} overlap")

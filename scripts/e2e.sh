@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 RAW=${RAW:-data/raw}
-EXPECT_WINKLER=${EXPECT_WINKLER:-133.20}
+EXPECT_WINKLER=${EXPECT_WINKLER:-132.79}
 logs=$(mktemp -d -t illiquid-e2e.XXXXXX)
 rows=()
 failed=0
