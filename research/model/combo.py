@@ -26,14 +26,16 @@ from calib import aci
 def regime_multiplier(day: np.ndarray, score: np.ndarray, short: int, long: int,
                       lo: float = 0.7, hi: float = 2.0) -> np.ndarray:
     """Pooled volatility regime factor m_t = median(score, days [t-short, t-1]) / median(score, [t-long, t-1]),
-    clipped to [lo, hi]; 1 when either window has < 50 scores. Uses only scores dated < t."""
+    clipped to [lo, hi]; 1 when either window has < 50 scores or both medians are 0. Uses only scores dated < t."""
     o = np.argsort(day, kind="stable"); d, s = day[o], score[o]
     ok = np.isfinite(s); d, s = d[ok], s[ok]
     m = np.ones(day.size)
     for u in np.unique(day):
         i0, i1, j0 = np.searchsorted(d, u - short), np.searchsorted(d, u), np.searchsorted(d, u - long)
         if i1 - i0 >= 50 and i1 - j0 >= 50:
-            m[day == u] = np.clip(np.median(s[i0:i1]) / np.median(s[j0:i1]), lo, hi)
+            num, den = np.median(s[i0:i1]), np.median(s[j0:i1])
+            # both medians 0: no regime signal (1.0); x/0 with x > 0 clips to hi
+            m[day == u] = 1.0 if num == 0 and den == 0 else np.clip(num / den if den > 0 else np.inf, lo, hi)
     return m
 
 
@@ -63,12 +65,12 @@ def conformal_layer(t: pl.DataFrame, mondrian: str, window: int, gamma: float, s
     if gamma > 0:
         q90 = aci(day, b, score, window, 0.10 - shift, gamma)
         q95 = aci(day, b, score, window, 0.05 - shift / 2, gamma)
-        # rows with no finite ACI quantile: plain online quantile (group, then pooled)
+        # rows whose group window has < 50 scores (ACI q = inf): plain online quantile (group, then pooled)
         q = C.online_conformal(day, b, score, window, alphas=(0.10 - shift, 0.05 - shift / 2))
         q90 = np.where(np.isfinite(q90), q90, q[0.10 - shift]); q95 = np.where(np.isfinite(q95), q95, q[0.05 - shift / 2])
     else:
-        q = C.online_conformal(day, b, score, window)
-        q90, q95 = q[0.10], q[0.05]
+        q = C.online_conformal(day, b, score, window, alphas=(0.10 - shift, 0.05 - shift / 2))
+        q90, q95 = q[0.10 - shift], q[0.05 - shift / 2]
     return t, mu, sig, q90, np.maximum(q95, q90)
 
 

@@ -18,11 +18,11 @@ RUN mkdir -p /deps /rt/data /rt/artifacts /rt/out \
 FROM ${RUST_IMAGE} AS build
 WORKDIR /app
 # RUSTC_WRAPPER is blanked so a host-side sccache setting can never leak in.
-# On x86-64: x86-64-v2 and a statically linked binary; other architectures build with defaults.
+# On x86-64: baseline CPU (no target-cpu) and a statically linked binary; other architectures build with defaults.
 ENV CARGO_INCREMENTAL=0 \
     CARGO_NET_OFFLINE=true \
     RUSTC_WRAPPER= \
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-cpu=x86-64-v2 -C target-feature=+crt-static"
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+crt-static"
 # Dependency layer: stub targets, so source edits do not recompile dependencies.
 # The real sources overwrite src/main.rs below; a leftover empty src/lib.rs is harmless.
 COPY --from=ctx /deps/ ./

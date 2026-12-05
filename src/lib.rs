@@ -8,6 +8,8 @@ pub mod csv;
 pub mod date;
 pub mod dict;
 pub mod eval;
+pub mod features;
+pub mod gbdt;
 pub mod io;
 pub mod json;
 pub mod kalman;

@@ -6,6 +6,7 @@ LOG ?=
 
 test:
 	$(PY) ../eval/test_metrics.py
+	$(PY) test_calib.py
 
 baselines:
 	$(PY) baselines.py --lag $(LAG) $(LOG)
@@ -21,8 +22,13 @@ c3: c1
 	$(PY) combo.py out/pred_L2own_lag$(LAG).parquet out/pred_L2slope_lag$(LAG).parquet --lag $(LAG) --name C3 \
 	  --aci 0.01 --window 500 --mondrian bucket_risk --alpha-shift 0.01 --regime 10 --incumbent C1 $(LOG)
 
+# C4 = C3 + LightGBM residual corrector frozen on burn-in (no correction on or before 2023-12-31)
+c4: c3
+	$(PY) gbdt.py --base C3 --name C4 --mode frozen --burn-corr none $(LOG)
+	$(PY) coverage.py --model C4 $(LOG)
+
 # golden files + artifact constants for the engine (written to $$GOLDEN)
-golden: c3
+golden: c4
 	$(PY) golden.py
 
 # robustness check (gap-matched masking, logged as C3_masked_lag0; writes research/eval/masking_C3.md)
@@ -34,4 +40,4 @@ fit:
 	$(PY) l2_eval.py --lag $(LAG) --fit --slope --name L2slope
 	L2_POOL=isin $(PY) l2_eval.py --lag $(LAG) --fit --name L2own
 
-.PHONY: test baselines c1 c3 golden masking fit
+.PHONY: test baselines c1 c3 c4 golden masking fit

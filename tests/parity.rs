@@ -1,4 +1,4 @@
-//! Parity with the C3 golden tail of the Python reference model. Needs the full history in `data/raw` (not committed), so it
+//! Parity with the C4 golden tail of the Python reference model. Needs the full history in `data/raw` (not committed), so it
 //! skips with a message when that directory is absent.
 
 use engine::model::{self, Target, BUCKETS};
@@ -6,16 +6,16 @@ use std::collections::HashMap;
 use std::path::Path;
 
 #[test]
-fn c3_golden_tail() {
+fn c4_golden_tail() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let raw = root.join("data/raw");
     if !raw.join("nse_cbm_trades").is_dir() {
-        eprintln!("SKIPPED c3_golden_tail: data/raw is not present");
+        eprintln!("SKIPPED c4_golden_tail: data/raw is not present");
         return;
     }
-    // C3_GOLDEN can point at the full golden file `c3_full.csv` to check every score row, burn-in included.
-    let path = std::env::var_os("C3_GOLDEN")
-        .map_or_else(|| root.join("tests/golden/c3_tail.csv"), Into::into);
+    // C4_GOLDEN can point at the full golden file `c4_full.csv` to check every score row, burn-in included.
+    let path = std::env::var_os("C4_GOLDEN")
+        .map_or_else(|| root.join("tests/golden/c4_tail.csv"), Into::into);
     let golden = std::fs::read_to_string(path).unwrap();
     let mut lines = golden.lines();
     let cols: Vec<&str> = lines.next().unwrap().split(',').collect();
@@ -33,6 +33,7 @@ fn c3_golden_tail() {
             isin: p.isin[r],
             static_idx: p.static_idx[r],
             tau_y: p.tau_y[r],
+            zero_pct: p.zero_pct[r],
         })
         .collect();
     let values = model::value(&d, &p, &targets);
@@ -70,6 +71,20 @@ fn c3_golden_tail() {
             qdiff(v.q[0], "q90"),
             qdiff(v.q[1], "q95"),
         ];
+        // Corrector inputs (golden prints 10 decimals; empty = NaN) and its output.
+        let first = col("gap");
+        for (j, ours) in v.features.iter().chain([&v.corr_bp]).enumerate() {
+            let at = if j < v.features.len() {
+                first + j
+            } else {
+                col("corr")
+            };
+            let ok = match f[at].parse::<f64>() {
+                Ok(g) if !g.is_nan() => (ours - g).abs() < 1e-6,
+                _ => ours.is_nan(),
+            };
+            assert!(ok, "{key:?} {}: {ours} vs '{}'", cols[at], f[at]);
+        }
         for k in 0..4 {
             worst[k] = worst[k].max(diff[k]);
         }

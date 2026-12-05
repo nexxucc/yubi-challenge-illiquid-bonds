@@ -14,6 +14,7 @@ from schedule import FREQ, price_from_yield
 BURN_IN_END = dt.date(2023, 12, 31)
 TIER_MIN_ROWS = 10
 PRICE_TOL = 1.0  # rupees per 100: |reprice(WAY) - WAP| above this means the static terms are unreliable
+MAX_ZERO_PCT = 100.0  # zero rates above this (percent p.a.) are junk, not market data
 WAP_RANGE = (20.0, 200.0)
 WAY_MAX = 30.0
 MIN_TAU_Y = 0.25
@@ -30,7 +31,7 @@ TAX_FREE_RE = r"TAX.?FREE|(?:\b|\d)TF(?:[^A-Z]|$)"
 
 def build_curve() -> pl.DataFrame:
     """Long (date, tenor_y, zero_pct) with placeholder zeros removed."""
-    return (read_ccil().filter(pl.col("zero_pct") > 0).select("date", "tenor_y", "zero_pct")
+    return (read_ccil().filter((pl.col("zero_pct") > 0) & (pl.col("zero_pct") <= MAX_ZERO_PCT)).select("date", "tenor_y", "zero_pct")
             .unique(["date", "tenor_y"], keep="first", maintain_order=True).sort("date", "tenor_y"))
 
 

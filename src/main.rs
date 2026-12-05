@@ -26,6 +26,16 @@ fn report(st: &Stats) {
     }
 }
 
+/// Write next to `file` and rename, so a failed run never leaves a partial output.
+fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = file.with_extension(format!("csv.tmp{}", std::process::id()));
+    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 fn execute(cmd: Command) -> Result<(), String> {
     match cmd {
         Command::Help => println!("{}", cli::USAGE),
@@ -64,7 +74,7 @@ fn execute(cmd: Command) -> Result<(), String> {
             std::fs::create_dir_all(&out)
                 .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
             let file = out.join("predictions.csv");
-            std::fs::write(&file, csv)
+            write_atomic(&file, csv.as_bytes())
                 .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
             eprintln!(
                 "engine: {} rows -> {} in {:.3} s",

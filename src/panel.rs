@@ -44,6 +44,12 @@ pub fn isin_out_of_scope(isin: &str, s: Option<&Static>) -> Option<&'static str>
     None
 }
 
+/// ACT/365 years. Multiplies by 1/365 as the reference data frame does: the results differ from a
+/// division in the last bit, which matters where the corrector splits on exact values.
+pub fn year_fraction(from: Day, to: Day) -> f64 {
+    f64::from(to - from) * (1.0 / 365.0)
+}
+
 /// The bond terms of an in-scope static row.
 pub fn bond_of(s: &Static) -> Option<Bond> {
     Some(Bond {
@@ -193,7 +199,7 @@ pub fn build(d: &Data) -> Panel {
             continue;
         }
         let (px, md) = fl.price(way);
-        let tau = (b.maturity - date) as f64 / 365.0;
+        let tau = year_fraction(date, b.maturity);
         let zero = d.curves.zero(ci, tau);
         let ttv = t.ttv_lakh[r];
         p.trade.push(r as u32);

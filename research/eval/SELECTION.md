@@ -22,9 +22,11 @@ results. They are listed here so the reader can discount them.
 | C1 conformal: Mondrian by liquidity only (ACI 0.002) | 151.5 | test coverage by credit tier (tier5 .74) motivated the liquidity x risk groups of C2 |
 | C2 vs C3 (regime multiplier) | 134.9 / 135.6 (p = .97) | test fold F3 under-coverage (.853) motivated adding a regime layer; its window was then picked on 2023 |
 | pass-through (beta) correction to the curve move | MAE gain 0.5 % | not adopted |
+| LightGBM residual corrector on C3 (`gbdt.py`): refit per fold (C4X) / frozen on burn-in (C4F) / frozen, no correction on or before 2023-12-31 (C4) | 130.9 / 133.3 / 133.2 | hyperparameters chosen on 2023 only (12-point grid, fit 2022); C4 adopted because it is the only variant consistent with the no-look-ahead rule for a shipped model (fitted on burn-in, inactive inside it), not because of its test score |
 
 Robustness rows (not used for selection): `C2_masked_lag0`, `C3_masked_lag0` (gap-matched masking, `masking_C3.md`).
 
 Number of model variants that reached the test folds: 5 baselines + 4 L2 rows + C1, C2, C3 (lag0/lag1 duplicates
-excluded). The final C3 margin over B1 (135.6 vs 176.4, p < 0.001) is far larger than the spread among these
-variants, so the selection bias from these comparisons is small relative to the reported gain.
+excluded), plus C4X, C4F, C4. These comparisons used the test folds, so the reported test scores of the chosen
+models carry some selection bias; its size is not quantified here. The paired block-bootstrap p-values (e.g. C3 vs B1,
+C4 vs C3, both p < 0.001) test each final model against its incumbent only.

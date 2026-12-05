@@ -313,10 +313,28 @@ fn parse_report_rev(buf: &[u8], acc: &mut FxMap<String, RawStatic>, st: &mut Sta
     }
 }
 
+/// Order reports by the ISO date in the file name (not by path), newest first; equal dates by file
+/// name then path, descending. Names without a readable date count as oldest.
+fn sort_newest_first(files: &mut [PathBuf]) {
+    let key = |p: &PathBuf| {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
+        let date = name
+            .as_deref()
+            .and_then(|n| n.strip_prefix("Corporate_bond_report_"))
+            .and_then(|n| n.get(..10))
+            .and_then(|n| date::parse(n.as_bytes()));
+        (date, name, p.clone())
+    };
+    files.sort_by_cached_key(|p| std::cmp::Reverse(key(p)));
+}
+
+/// Zero rates above this (percent p.a.) are junk, not market data.
+const MAX_ZERO_PCT: f64 = 100.0;
+
 /// Load all `Corporate_bond_report_*.csv`. Returns statics sorted by ISIN.
 pub fn load_static(dir: &Path, st: &mut Stats) -> Vec<Static> {
     let mut files = find_files(dir, "Corporate_bond_report_", ".csv");
-    files.reverse(); // newest first (names embed ISO dates)
+    sort_newest_first(&mut files);
     let mut newest: FxMap<String, RawStatic> = FxMap::default();
     if let Some(Ok(b)) = files.first().map(std::fs::read) {
         parse_report_rev(&b, &mut newest, &mut Stats::default());
@@ -429,7 +447,8 @@ pub fn interp(t: &[f64], z: &[f64], x: f64) -> f64 {
     }
     let j = t.partition_point(|&v| v <= x); // 1..n-1
     let (t0, t1, z0, z1) = (t[j - 1], t[j], z[j - 1], z[j]);
-    z0 + (z1 - z0) * (x - t0) / (t1 - t0)
+    // numpy.interp's operation order: the corrector's trees split on exact derived values.
+    (z1 - z0) / (t1 - t0) * (x - t0) + z0
 }
 
 /// Load all `zero_rates_*.json`. Drops placeholder zeros (≤ 0) and nulls; first (date, tenor) wins.
@@ -463,7 +482,10 @@ pub fn load_curves(dir: &Path, st: &mut Stats) -> Curves {
             for (k, v) in &rec {
                 let Some(t) = tenor_from_key(k) else { continue };
                 match v {
-                    Val::Num(z) if *z > 0.0 && z.is_finite() => {
+                    Val::Num(z) if *z > MAX_ZERO_PCT => {
+                        st.add("ccil: implausible rate dropped", 1);
+                    }
+                    Val::Num(z) if *z > 0.0 => {
                         m.entry(t.to_bits()).or_insert(*z);
                     }
                     _ => st.add("ccil: placeholder/null point dropped", 1),
@@ -561,6 +583,30 @@ mod tests {
         assert_eq!(tenor_from_key("zerorate_10_5"), Some(10.5));
         assert_eq!(tenor_from_key("zerorate_50"), Some(50.0));
         assert_eq!(tenor_from_key("id"), None);
+    }
+
+    #[test]
+    fn reports_ordered_by_date_in_name_not_path() {
+        let mut f: Vec<PathBuf> = [
+            "z/Corporate_bond_report_2023-01-31.csv",
+            "a/Corporate_bond_report_2024-01-31.csv",
+            "m/Corporate_bond_report_latest.csv",
+            "b/Corporate_bond_report_2023-01-31.csv",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        sort_newest_first(&mut f);
+        let got: Vec<_> = f.iter().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(
+            got,
+            [
+                "a/Corporate_bond_report_2024-01-31.csv",
+                "z/Corporate_bond_report_2023-01-31.csv",
+                "b/Corporate_bond_report_2023-01-31.csv",
+                "m/Corporate_bond_report_latest.csv",
+            ]
+        );
     }
 
     #[test]

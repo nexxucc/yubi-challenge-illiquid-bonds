@@ -1,7 +1,4 @@
-# The judge CPU is unknown: never use target-cpu=native. Scoped to x86_64 so an
-# ARM host (Apple silicon) does not get an x86 CPU name.
-[target.'cfg(target_arch = "x86_64")']
-rustflags = ["-C", "target-cpu=x86-64-v2"]
-
+# No target-cpu: the build targets the baseline CPU of the host architecture, so a prebuilt binary
+# runs on any x86-64 machine.
 [net]
 offline = true

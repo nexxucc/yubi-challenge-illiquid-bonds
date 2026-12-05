@@ -249,6 +249,13 @@ fn no_lookahead() {
 fn bad_rows_are_skipped_not_fatal() {
     let junk = "garbage\n\u{0}\u{1},,,,,,,\n99-Zzz-2024,X,1,2,3,4,5,6\n01-Jan-2024,INE001A07AA1,NaN,inf,-,1e999,NaN,NaN\n,,,\n";
     let root = fixture("inv_junk", 30, 30, junk);
+    let huge = days(30)[29];
+    let iso = date::format(huge);
+    std::fs::write(
+        root.join(format!("ccil_zero_rates/zero_rates_{iso}.json")),
+        format!("[{{\"date\": \"{iso}\", \"zerorate00\": 7.0, \"zerorate05\": 1e300, \"zerorate_10\": 7.0}}]"),
+    )
+    .unwrap();
     std::fs::write(
         root.join("ccil_zero_rates/zero_rates_2030-01-01.json"),
         b"{not json",
@@ -281,15 +288,15 @@ fn bad_rows_are_skipped_not_fatal() {
         "trades: wrong field count",
         "trades: bad date",
         "ccil: bad json",
+        "ccil: implausible rate dropped",
         "requests: bad row (reported OUT_OF_SCOPE)",
     ] {
         assert!(err.contains(k), "missing '{k}' in: {err}");
     }
+    let csv = std::fs::read_to_string(out.join("predictions.csv")).unwrap();
+    assert!(!csv.contains("NaN") && !csv.contains("inf"), "{csv}");
     assert_eq!(
-        std::fs::read_to_string(out.join("predictions.csv"))
-            .unwrap()
-            .lines()
-            .count(),
+        csv.lines().count(),
         5 // header + one row per non-blank request line
     );
 }

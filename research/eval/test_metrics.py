@@ -66,6 +66,15 @@ def test_bootstrap_detects_and_rejects():
     assert 0.02 < p_same < 0.98
 
 
+def test_bootstrap_rejects_short_series():
+    day = np.repeat(np.arange(10), 5)
+    try:
+        block_bootstrap_pvalue(np.ones(day.size), np.zeros(day.size), day, block_days=10)
+    except ValueError:
+        return
+    raise AssertionError("expected ValueError for nd <= block_days")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

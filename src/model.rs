@@ -1,4 +1,4 @@
-//! Frozen model C3 (model_spec v1.5): own-bond filter + pooled issuer filter, stacked by
+//! Frozen model C3 (model_spec v1.8, model C4): own-bond filter + pooled issuer filter, stacked by
 //! liquidity bucket, regime-scaled sigma, then conformal intervals. One pass over trading days: for each day, predict from state built on
 //! earlier days only, then absorb that day's rows. No-lookahead holds by construction.
 
@@ -7,6 +7,8 @@ use crate::artifacts::{
 };
 use crate::conformal::{self, Group, Scores, Q};
 use crate::date::{self, Day};
+use crate::features::History;
+use crate::gbdt::{Ensemble, N_FEATURES};
 use crate::io::Data;
 use crate::kalman::{Filter, Params, REF_TTV_LAKH};
 use crate::panel::{median, Panel, BURN_IN_END, MIN_TAU_Y};
@@ -49,6 +51,8 @@ pub const BUCKETS: [&str; 7] = [
 ];
 /// Weight of the own-bond filter per bucket (fit on 2023). Source: `c3_params.json`.
 pub const OWN_WEIGHT: [f64; 7] = [0.7, 0.4, 0.4, 0.3, 0.3, 0.0, 0.0];
+/// Bucket as the corrector sees it.
+const BUCKET_CODE: [f64; 7] = [1.0, 2.0, 3.0, 4.0, 5.0, 0.0, 0.0];
 const COLD: usize = 5;
 const COLD_ISSUER: usize = 6;
 const COLD_SIGMA_BP: f64 = 80.0;
@@ -63,6 +67,8 @@ pub struct Target {
     pub isin: u32,
     pub static_idx: u32,
     pub tau_y: f64,
+    /// CCIL zero rate (percent) at `tau_y` on the curve used for `date`.
+    pub zero_pct: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +81,10 @@ pub struct Valuation {
     /// Trading days since the ISIN's own last usable trade.
     pub days_since: Option<u32>,
     pub tier: i32,
+    /// Residual correction (bp) included in `spread_bp`; 0 inside the burn-in.
+    pub corr_bp: f64,
+    /// Corrector inputs (model_spec §9.2); NaN = missing.
+    pub features: [f64; N_FEATURES],
 }
 
 /// Position of `t` on the trading-day axis: the number of sessions in the input before `t`.
@@ -118,25 +128,34 @@ fn fallback_key(tier: i32, tax_free: bool, tau: f64) -> usize {
     seg * 5 + TENOR_EDGES.iter().filter(|&&e| tau >= e).count()
 }
 
-/// Trailing daily medians of one fallback segment.
+/// Daily medians of one fallback segment, oldest first.
 #[derive(Debug, Default, Clone)]
 struct Level {
     daily: VecDeque<(u32, f64)>,
-    level: Option<f64>,
 }
 
 impl Level {
+    /// Add the median of session `day`. Call in session order.
     fn push(&mut self, day: u32, med: f64) {
         self.daily.push_back((day, med));
         while self
             .daily
             .front()
-            .is_some_and(|&(d, _)| d + FALLBACK_DAYS <= day)
+            .is_some_and(|&(d, _)| d + FALLBACK_DAYS < day)
         {
             self.daily.pop_front();
         }
-        let mut v: Vec<f64> = self.daily.iter().map(|x| x.1).collect();
-        self.level = Some(median(&mut v));
+    }
+
+    /// Median of the daily medians in sessions [day − FALLBACK_DAYS, day − 1]; `None` if empty.
+    fn at(&self, day: u32) -> Option<f64> {
+        let mut v: Vec<f64> = self
+            .daily
+            .iter()
+            .filter(|x| x.0 < day && x.0 + FALLBACK_DAYS >= day)
+            .map(|x| x.1)
+            .collect();
+        (!v.is_empty()).then(|| median(&mut v))
     }
 }
 
@@ -156,6 +175,7 @@ struct State {
     /// Scores with the final sigma (calibration) and with the blend sigma (regime).
     pooled: Scores,
     raw: Scores,
+    history: History,
 }
 
 struct Point {
@@ -164,6 +184,10 @@ struct Point {
     bucket: usize,
     days_since: Option<u32>,
     tier: i32,
+    /// The two filters' forecasts (after the §4.3 fallback) and the own-filter weight used.
+    pool: (f64, f64),
+    own: (f64, f64),
+    w: f64,
 }
 
 impl State {
@@ -174,25 +198,30 @@ impl State {
         let ref_var = |p: &Params| p.obs_var(REF_TTV_LAKH);
         let pooled =
             self.pool[pool_id[t.static_idx as usize] as usize].predict(&POOL, t.isin, t.tau_y, day);
-        let (mut spread, mut sigma) = match pooled {
-            Some((m, v)) => (m, (v + ref_var(&POOL)).sqrt()),
-            None => {
-                bucket = COLD_ISSUER;
-                let key = fallback_key(tier, s.tax_free, t.tau_y);
-                let lvl = self.levels[key].level.unwrap_or(if t.date > burn_end() {
-                    BURNIN_MEDIAN_SPREAD_BP
-                } else {
-                    PRIOR_SPREAD_BP
-                });
-                (lvl, COLD_SIGMA_BP)
-            }
+        if pooled.is_none() {
+            bucket = COLD_ISSUER;
+        }
+        let fallback = || {
+            let key = fallback_key(tier, s.tax_free, t.tau_y);
+            let lvl = self.levels[key].at(day).unwrap_or(if t.date > burn_end() {
+                BURNIN_MEDIAN_SPREAD_BP
+            } else {
+                PRIOR_SPREAD_BP
+            });
+            (lvl, COLD_SIGMA_BP)
         };
-        let w = OWN_WEIGHT[bucket];
+        let pool = pooled.map_or_else(fallback, |(m, v)| (m, (v + ref_var(&POOL)).sqrt()));
+        let own_state = self.own[t.isin as usize].predict(&OWN, t.isin, t.tau_y, day);
+        let w = if own_state.is_some() {
+            OWN_WEIGHT[bucket]
+        } else {
+            0.0
+        };
+        let own = own_state.map_or_else(fallback, |(m, v)| (m, (v + ref_var(&OWN)).sqrt()));
+        let (mut spread, mut sigma) = pool;
         if w > 0.0 {
-            if let Some((m, v)) = self.own[t.isin as usize].predict(&OWN, t.isin, t.tau_y, day) {
-                spread = w * m + (1.0 - w) * spread;
-                sigma = w * (v + ref_var(&OWN)).sqrt() + (1.0 - w) * sigma;
-            }
+            spread = w * own.0 + (1.0 - w) * spread;
+            sigma = w * own.1 + (1.0 - w) * sigma;
         }
         Point {
             spread,
@@ -200,7 +229,68 @@ impl State {
             bucket,
             days_since,
             tier,
+            pool,
+            own,
+            w,
         }
+    }
+
+    /// §9.2 inputs and the §9.3 correction (0 for dates inside the burn-in).
+    fn correct(
+        &self,
+        d: &Data,
+        corrector: &Ensemble,
+        t: &Target,
+        pt: &Point,
+        day: u32,
+        issuer: u32,
+    ) -> ([f64; N_FEATURES], f64) {
+        let s = &d.statics[t.static_idx as usize];
+        let h = self.history.recent(day, t.isin, issuer);
+        // Same floating-point route as the reference: blend in yield bp, then subtract.
+        let z = t.zero_pct * 100.0;
+        let gap = match pt.days_since {
+            Some(g) if pt.bucket < COLD => f64::from(g),
+            _ => f64::NAN,
+        };
+        let x = [
+            gap,
+            t.tau_y,
+            s.coupon_pct.unwrap_or(f64::NAN),
+            f64::from(pt.tier),
+            f64::from(u8::from(s.tax_free)),
+            pt.w,
+            pt.sigma,
+            (pt.own.1 / pt.pool.1).ln(),
+            (z + pt.own.0) - (z + pt.pool.0),
+            blended_yield_bp(t.zero_pct, pt) - z,
+            h.r1,
+            h.r2,
+            z - h.last_zref_bp,
+            h.issuer_r,
+            h.issuer_age,
+            h.issuer_n5,
+            h.market_r1,
+            h.market_r5,
+            BUCKET_CODE[pt.bucket],
+        ];
+        let c = if t.date > burn_end() {
+            corrector.predict(&x)
+        } else {
+            0.0
+        };
+        (x, c)
+    }
+}
+
+/// The uncorrected forecast as a yield in bp (§4.4).
+fn blended_yield_bp(zero_pct: f64, pt: &Point) -> f64 {
+    let z = zero_pct * 100.0;
+    let y_pool = z + pt.pool.0;
+    if pt.w > 0.0 {
+        pt.w * (z + pt.own.0) + (1.0 - pt.w) * y_pool
+    } else {
+        y_pool
     }
 }
 
@@ -245,7 +335,10 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
         groups: vec![Group::default(); GROUPS],
         pooled: Scores::default(),
         raw: Scores::default(),
+        history: History::new(d.isins.len(), codes.len()),
     };
+    // Compiled in and covered by a test, so this cannot depend on the input.
+    let corrector = Ensemble::embedded().expect("compiled-in corrector model");
     let blank = Valuation {
         spread_bp: 0.0,
         sigma_bp: 1.0,
@@ -254,6 +347,8 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
         bucket: COLD_ISSUER,
         days_since: None,
         tier: 0,
+        corr_bp: 0.0,
+        features: [f64::NAN; N_FEATURES],
     };
     let mut out = vec![blank; targets.len()];
 
@@ -271,6 +366,7 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
     // Per group: (blend-sigma score, final-sigma score) of today's rows.
     let mut todays: Vec<Vec<(f64, f64)>> = vec![Vec::new(); GROUPS];
     let mut finals = Vec::new();
+    let mut residuals = Vec::new();
     for day in days {
         if day > last_target {
             break;
@@ -299,8 +395,11 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
                     st.groups[g].quantiles(&st.pooled, day, Q_STATIC[g], &mut buf)
                 })
             };
+            let (features, corr) = st.correct(d, &corrector, t, &pt, day, issuer[k]);
             out[i] = Valuation {
-                spread_bp: pt.spread,
+                spread_bp: pt.spread + corr,
+                corr_bp: corr,
+                features,
                 sigma_bp: pt.sigma * m,
                 q: q.q,
                 unbounded: q.unbounded,
@@ -312,17 +411,23 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
 
         // 2. Calibration scores of this day's trades (predicted from earlier days only).
         todays.iter_mut().for_each(Vec::clear);
+        residuals.clear();
         for &r in today {
             let t = Target {
                 date: p.date[r],
                 isin: p.isin[r],
                 static_idx: p.static_idx[r],
                 tau_y: p.tau_y[r],
+                zero_pct: p.zero_pct[r],
             };
             let k = t.static_idx as usize;
             let pt = st.point(d, &pool_id, &t, day, tiers.get(issuer[k]));
             let g = conformal_group(pt.bucket, pt.tier, d.statics[k].tax_free);
-            let err = (p.spread_bp[r] - pt.spread).abs();
+            let (_, corr) = st.correct(d, &corrector, &t, &pt, day, issuer[k]);
+            // History keeps the uncorrected residual; scores use the corrected forecast.
+            let residual = p.way_pct[r] * 100.0 - blended_yield_bp(p.zero_pct[r], &pt);
+            residuals.push((p.isin[r], issuer[k], residual, p.zero_pct[r]));
+            let err = (p.spread_bp[r] - (pt.spread + corr)).abs();
             todays[g].push((err / pt.sigma, err / (pt.sigma * m)));
         }
         for (g, v) in todays.iter().enumerate() {
@@ -346,6 +451,9 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
         }
 
         // 3. Absorb this day's observations.
+        for &(isin, iss, res, zero) in &residuals {
+            st.history.add(day, isin, iss, res, zero * 100.0);
+        }
         let mut by_pool: Vec<(u32, usize)> = today
             .iter()
             .map(|&r| (pool_id[p.static_idx[r] as usize], r))
@@ -410,6 +518,18 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_level_expires() {
+        let mut l = Level::default();
+        l.push(10, 100.0);
+        l.push(15, 200.0);
+        assert_eq!(l.at(10), None);
+        assert_eq!(l.at(16), Some(150.0));
+        assert_eq!(l.at(10 + FALLBACK_DAYS), Some(150.0));
+        assert_eq!(l.at(11 + FALLBACK_DAYS), Some(200.0));
+        assert_eq!(l.at(16 + FALLBACK_DAYS), None);
+    }
 
     #[test]
     fn day_axis_and_buckets() {

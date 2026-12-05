@@ -22,8 +22,9 @@ import common as C
 import metrics as M
 
 
-def aci(day, group, score, window, alpha, gamma, min_n=50):
-    """ACI on top of an online windowed quantile. Returns per-row quantile at the adapted level."""
+def aci(day, group, score, window, alpha, gamma, min_n=50, trace=None):
+    """ACI on top of an online windowed quantile. Returns per-row quantile at the adapted level.
+    trace (optional dict) receives alpha after each (group, day) step."""
     q = np.full(day.size, np.inf)
     for g in np.unique(group):
         gi = np.flatnonzero(group == g)
@@ -37,13 +38,17 @@ def aci(day, group, score, window, alpha, gamma, min_n=50):
             if sl.size >= min_n:
                 lvl = min(max(1 - a_t, 0.0), 1.0)
                 k = int(np.ceil((sl.size + 1) * lvl))
-                qq = np.inf if k > sl.size or lvl >= 1 else float(np.partition(sl, max(k, 1) - 1)[max(k, 1) - 1])
+                # adapted level beyond the window (k > n or lvl >= 1): clamp to the largest calibration score
+                kk = min(max(k, 1), sl.size)
+                qq = float(np.partition(sl, kk - 1)[kk - 1])
             else:
-                qq = np.inf
+                qq = np.inf  # insufficient history: caller falls back (group window, then pooled)
             q[sel] = qq
-            if sl.size >= min_n:  # update also when qq = inf (err = 0), else a_t <= 0 would freeze forever
-                err = float(np.mean(score[sel] > qq)) if np.isfinite(qq) else 0.0
+            if sl.size >= min_n:  # feedback against the quantile actually returned
+                err = float(np.mean(score[sel] > qq))
                 a_t = a_t + gamma * (alpha - err)
+            if trace is not None:
+                trace[(g, int(u))] = a_t
     return q
 
 

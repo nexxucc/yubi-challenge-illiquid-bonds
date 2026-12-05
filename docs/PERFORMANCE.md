@@ -61,30 +61,30 @@ To price other data, add `-v /path/to/data:/data:ro` to `docker run` (or `DATA=/
 
 ### The prebuilt binary
 
-`dist/engine` is a statically linked x86-64-v2 executable (1,576,480 bytes), built by `make dist`:
+`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,008,416 bytes), built by `make dist`:
 `docker build --platform linux/amd64 --no-cache` with `Dockerfile` (rustc 1.100.1, pinned image
-digest, `cargo build --release --locked --offline`, `-C target-cpu=x86-64-v2
--C target-feature=+crt-static`), then copied out of the image.
+digest, `cargo build --release --locked --offline`, `-C target-feature=+crt-static`, no
+`target-cpu`), engine sources at `aaf0645`, then copied out of the image.
 
-sha256: `1156e341773904846765908bbf0afc2a87b2f819b4ecd4072d7830a4ac41a619` (`dist/SHA256SUMS`).
+sha256: `ac9663f86e78767c13512ac3649f1fae19b790f9d2cfffa23edf4b9eee334e29` (`dist/SHA256SUMS`).
 
-`make verify-dist` rebuilds from the checked-out source and compares the hash. Two clean builds on
-one machine matched. Run `make dist` again after any change to the engine sources.
+`make verify-dist` checks `dist/engine` against that hash, then rebuilds from the checked-out source
+and compares. Two clean builds on one machine matched. Run `make dist` again after any change to the engine sources.
 
 On ARM hosts Option A runs under x86-64 emulation (not tested); Option B builds natively.
 
 ## Cold timings (`make docker-cold`)
 
-2026-12-05, about 11:20 IST, with the bundled sample. Link speed probes: 0.6 to 1.0 MB/s.
+2026-12-05, about 16:30 IST, engine `89de506`, with the bundled sample. The link speed varied during
+the runs.
 
 | Option | Total per run | Median |
 |---|---|---|
-| A: `DOCKERFILE=Dockerfile.prebuilt` | 19.5 / 18.7 / 21.6 s | **19.5 s** |
-| B: `Dockerfile` | 363.6 s (one run) | **over the 180 s limit at this speed** |
+| A: `DOCKERFILE=Dockerfile.prebuilt` | 47.0 / 69.5 / 30.7 s | **47.0 s** |
+| B: `Dockerfile` | 407.1 s (one run) | **over the 180 s limit** |
 
-In the Option B run the 295 MB toolchain layer alone took 319.5 s. An earlier run of an older
-engine at about 0.5 MB/s took 417.9 s. On an 8.1 MB/s link, an early skeleton engine (no model, no
-sample data) had a median of 83.5 s, below; the current engine has not been timed on a fast link.
+Option B depends mostly on the toolchain download: with engine `ff1fe59` one run took 171.2 s, and
+with `8d6dbfd` 388.7 s, of which the 295 MB toolchain layer alone took 333.1 s.
 
 ### Earlier skeleton engine
 
@@ -117,16 +117,17 @@ have.
 - **No BuildKit-only syntax:** no `RUN --mount` cache mounts and no `# syntax=` frontend. Cache
   mounts do not help a fresh machine, and they fail on the legacy builder. Faster rebuilds come from
   the dependency layer.
-- **Offline:** crates are vendored and built with `--locked --offline`; only base images need network.
-- **CPU target:** `x86-64-v2` for x86-64 targets, never `native`.
-- **LTO:** fat LTO, one codegen unit. At the sizes measured above there is no reason to trade it for
-  thin LTO; revisit when the model code lands.
+- **Offline:** the engine has no third-party crates and is built with `--locked --offline`; only base
+  images need network.
+- **CPU target:** the compiler's baseline for the architecture (no `target-cpu`), so the binary runs
+  on any x86-64 machine.
+- **LTO:** fat LTO, one codegen unit. The final compile step is small next to the toolchain
+  download, so there is no reason to trade it for thin LTO.
 - **Runtime user:** the image runs as root so that a plain `docker run -v ./out:/out` can write.
   `make run` passes the host user's uid.
 - **Prebuilt option:** `Dockerfile.prebuilt` packages the committed `dist/engine`; see "Two ways to run".
 
 ## Runtime (`make bench`)
 
-`make bench` (engine `1ac1e68`, sample data, 10 runs): 196 ± 10 ms wall, about 28 MiB memory.
-One container run of the same engine on the full raw data wrote 3,695 rows: 1.59 s reported by the
-engine, 2.0 s including container start.
+One run of `dist/engine` (engine `89de506`) on the full raw data wrote 3,695 rows in 4.2 s (reported
+by the engine, no container).

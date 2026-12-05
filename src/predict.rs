@@ -4,7 +4,7 @@ use crate::csv::{lines, split_quoted};
 use crate::date::{self, Day};
 use crate::io::{Data, Stats};
 use crate::model::{self, Target, Valuation, BUCKETS};
-use crate::panel::{bond_of, isin_out_of_scope, Panel, MIN_TAU_Y};
+use crate::panel::{bond_of, isin_out_of_scope, year_fraction, Panel, MIN_TAU_Y};
 use crate::schedule::Flows;
 use std::fmt::Write as _;
 
@@ -20,6 +20,8 @@ pub struct Request {
     pub date: Option<Day>,
     pub date_text: String,
     pub isin: String,
+    /// The ISIN cell as read is a plain alphanumeric code; otherwise `isin` is only an echo.
+    pub isin_ok: bool,
 }
 
 /// Request text made safe to echo into one CSV cell.
@@ -55,14 +57,19 @@ pub fn parse_requests(buf: &[u8], st: &mut Stats) -> Result<Vec<Request>, String
         let n = split_quoted(line, &mut f);
         let cell = |i: usize| f[..n].get(i).map_or(&[][..], Vec::as_slice);
         let date = date::parse(cell(di));
-        let isin = echo(cell(ii)).to_ascii_uppercase();
-        if date.is_none() || isin.is_empty() || !isin.bytes().all(|c| c.is_ascii_alphanumeric()) {
+        // Validate the cell itself: sanitising first could turn junk into a real ISIN.
+        let raw = cell(ii).trim_ascii();
+        let isin_ok =
+            !raw.is_empty() && raw.len() <= 32 && raw.iter().all(u8::is_ascii_alphanumeric);
+        let isin = echo(raw).to_ascii_uppercase();
+        if date.is_none() || !isin_ok {
             st.add("requests: bad row (reported OUT_OF_SCOPE)", 1);
         }
         out.push(Request {
             date,
             date_text: date.map_or_else(|| echo(cell(di)), date::format),
             isin,
+            isin_ok,
         });
     }
     Ok(out)
@@ -80,6 +87,7 @@ pub fn default_requests(d: &Data, p: &Panel) -> Vec<Request> {
             date: Some(date),
             date_text: date::format(date),
             isin: s.isin.clone(),
+            isin_ok: true,
         })
         .collect()
 }
@@ -104,7 +112,7 @@ pub fn run(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> String 
     let plans: Vec<Plan> = requests
         .iter()
         .map(|r| {
-            let Some(date) = r.date else {
+            let (Some(date), true) = (r.date, r.isin_ok) else {
                 return Plan::Empty("OUT_OF_SCOPE");
             };
             let id = d.isins.get(&r.isin);
@@ -118,13 +126,20 @@ pub fn run(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> String 
             if b.maturity <= date {
                 return Plan::Empty("MATURED");
             }
+            // Before the known issue date the bond did not exist: no coupons to price.
+            if s.issue_date.is_some_and(|issued| date < issued) {
+                st.add("requests: valuation date before issue date", 1);
+                return Plan::Empty("OUT_OF_SCOPE");
+            }
             // Curve of day t, else the latest earlier one; never a later one.
             let Some(curve) = d.curves.at_or_before(date) else {
                 st.add("requests: no curve on or before valuation date", 1);
                 return Plan::Empty("OUT_OF_SCOPE");
             };
-            let tau_y = f64::from(b.maturity - date) / 365.0;
+            let tau_y = year_fraction(date, b.maturity);
+            let zero_pct = d.curves.zero(curve, tau_y);
             targets.push(Target {
+                zero_pct,
                 date,
                 isin,
                 static_idx: d.static_of[isin as usize],
@@ -254,7 +269,13 @@ mod tests {
         assert_eq!(r[0].isin, "INE001A07AB1");
         assert_eq!((r[2].date, r[2].date_text.as_str()), (None, "not"));
         assert_eq!(r[3].isin, "");
-        assert_eq!(st.get("requests: bad row (reported OUT_OF_SCOPE)"), 2);
+        let junk = parse_requests(
+            b"valuation_date,isin\n2026-01-05,\"INE001,A07AA1\"\n",
+            &mut st,
+        )
+        .unwrap();
+        assert!(!junk[0].isin_ok);
+        assert_eq!(st.get("requests: bad row (reported OUT_OF_SCOPE)"), 3);
         assert!(parse_requests(b"a,b\n", &mut st).is_err());
         assert!(parse_requests(b"", &mut st).is_err());
     }

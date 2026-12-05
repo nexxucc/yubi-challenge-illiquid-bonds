@@ -15,9 +15,11 @@ DOCKERFILE ?= Dockerfile
 BUILDER  := illiquid-cold
 BUILDKIT_IMAGE := moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 # Mount DATA over the baked-in sample when given.
+# The committed binary is x86-64 only; source builds stay on the host platform.
+COLD_PLATFORM = $(if $(filter Dockerfile.prebuilt,$(notdir $(DOCKERFILE))),--platform linux/amd64)
 DATA_MOUNT = $(if $(DATA),-v "$(abspath $(DATA)):/data:ro")
 
-.PHONY: verify-dist run run-prebuilt docker-build check eval bench docker-cold dist
+.PHONY: e2e verify-dist run run-prebuilt docker-build check eval bench docker-cold dist
 
 ## One command: build the image and price the sample data (or DATA=dir) into OUT/.
 run: docker-build
@@ -43,12 +45,12 @@ check:
 	if [ -x research/model/.venv/bin/python ] && [ -f research/eval/test_metrics.py ]; then research/model/.venv/bin/python research/eval/test_metrics.py; else echo "skip: research/eval tests (no venv)"; fi
 
 eval:
-	cargo run --release --locked -- eval --in $(or $(DATA),$(BENCH_IN))
+	cargo run --release --locked -- eval --in "$(or $(DATA),$(BENCH_IN))"
 
 bench:
 	cargo build --release --locked
 	mkdir -p target/bench-out
-	hyperfine --warmup 1 --runs 10 './target/release/engine run --in $(BENCH_IN) --out target/bench-out'
+	hyperfine --warmup 1 --runs 10 './target/release/engine run --in "$(BENCH_IN)" --out target/bench-out'
 
 ## Cold build + run of the committed HEAD, RUNS times. Each run uses a throwaway builder,
 ## so base images and layers are fetched again and no other project's cache is touched.
@@ -62,9 +64,9 @@ docker-cold:
 	  docker buildx rm -f $(BUILDER) >/dev/null 2>&1 || true
 	  docker buildx create --name $(BUILDER) --driver docker-container --driver-opt image=$(BUILDKIT_IMAGE) --bootstrap >/dev/null
 	  t0=$$(date +%s.%N)
-	  docker buildx build --builder $(BUILDER) --network=none --progress=plain --load -f "$$work/src/$(DOCKERFILE)" -t $(IMAGE):cold "$$work/src" 2> "$$work/build-$$i.log"
+	  docker buildx build --builder $(BUILDER) $(COLD_PLATFORM) --network=none --progress=plain --load -f "$$work/src/$(DOCKERFILE)" -t $(IMAGE):cold "$$work/src" 2> "$$work/build-$$i.log"
 	  t1=$$(date +%s.%N)
-	  docker run --rm --network=none $(IMAGE):cold
+	  docker run $(COLD_PLATFORM) --rm --network=none $(IMAGE):cold
 	  t2=$$(date +%s.%N)
 	  read -r b r t <<< "$$(awk -v a=$$t0 -v b=$$t1 -v c=$$t2 'BEGIN{printf "%.1f %.1f %.1f", b-a, c-b, c-a}')"
 	  echo "run $$i: build $${b}s  run $${r}s  total $${t}s"
@@ -79,9 +81,14 @@ dist:
 	id=$$(docker create $(IMAGE):dist); docker cp "$$id:/engine" dist/engine; docker rm "$$id" >/dev/null
 	sha256sum dist/engine > dist/SHA256SUMS; cat dist/SHA256SUMS
 
-## Rebuild from source and check the result against the committed hash (dist/ is not touched).
+## Check dist/engine against its recorded hash, then rebuild from source and compare (dist/ is not touched).
 verify-dist:
+	sha256sum -c dist/SHA256SUMS
 	docker build --platform linux/amd64 --no-cache -t $(IMAGE):verify .
 	tmp=$$(mktemp -d); id=$$(docker create $(IMAGE):verify); docker cp "$$id:/engine" "$$tmp/engine"; docker rm "$$id" >/dev/null
 	want=$$(cut -d' ' -f1 dist/SHA256SUMS); got=$$(sha256sum "$$tmp/engine" | cut -d' ' -f1)
 	echo "committed $$want"; echo "rebuilt   $$got"; test "$$want" = "$$got"
+
+## End-to-end check of the committed tree (see scripts/e2e.sh for RAW= and COLD=1).
+e2e:
+	./scripts/e2e.sh

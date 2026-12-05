@@ -27,6 +27,7 @@ pub fn run(d: &Data, p: &Panel) -> Scores {
             isin: p.isin[r],
             static_idx: p.static_idx[r],
             tau_y: p.tau_y[r],
+            zero_pct: p.zero_pct[r],
         })
         .collect();
     let v = model::value(d, p, &t);

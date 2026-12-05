@@ -124,17 +124,22 @@ def block_bootstrap_pvalue(
     """Paired moving-block bootstrap over days.
 
     loss_a, loss_b: per-row losses of candidate A and incumbent B on the SAME rows.
-    day: integer day index of each row. Rows are first averaged per day, then
-    contiguous blocks of `block_days` days are resampled with replacement.
+    day: integer day index of each row. Per-day sums of the loss difference and per-day row counts are formed,
+    contiguous blocks of `block_days` days are resampled with replacement, and each resample's statistic is
+    sum(day diff sums) / sum(day row counts): a row-weighted ratio estimator (days with more rows weigh more),
+    not an average of daily means.
 
-    Returns (mean daily diff A-B, p) where p = share of resamples with mean diff >= 0,
+    Returns (row-weighted mean diff A-B over all rows, p) where p = share of resamples with diff >= 0,
     i.e. a one-sided p-value for "A is better (lower loss) than B".
+    Raises ValueError when there are not more distinct days than block_days.
     """
     loss_a = np.asarray(loss_a, dtype=np.float64)
     loss_b = np.asarray(loss_b, dtype=np.float64)
     day = np.asarray(day)
     udays, inv = np.unique(day, return_inverse=True)
     nd = udays.size
+    if nd <= block_days:
+        raise ValueError(f"block bootstrap needs more than block_days={block_days} distinct days, got {nd}")
     cnt = np.bincount(inv, minlength=nd).astype(np.float64)
     d_sum = np.bincount(inv, weights=loss_a - loss_b, minlength=nd)
     # row-weighted: resample days, weight by their row counts (ratio estimator)
