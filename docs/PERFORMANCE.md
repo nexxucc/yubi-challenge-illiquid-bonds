@@ -61,12 +61,12 @@ To price other data, add `-v /path/to/data:/data:ro` to `docker run` (or `DATA=/
 
 ### The prebuilt binary
 
-`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,009,056 bytes), built by `make dist`:
+`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,056,128 bytes), built by `make dist`:
 `docker build --platform linux/amd64 --no-cache` with `Dockerfile` (rustc 1.100.1, pinned image
 digest, `cargo build --release --locked --offline`, `-C target-feature=+crt-static`, no
-`target-cpu`), engine sources at `ba3bb4b`, then copied out of the image.
+`target-cpu`), engine sources at `c3efb44`, then copied out of the image.
 
-sha256: `528ce44630beae307ffa2cf38d6263573cf67e8ed115fc08619499d6b446b57b` (`dist/SHA256SUMS`).
+sha256: `0c411685b93481bca5fd28739ec98d6b0db63064f104df611d9a777c259c9994` (`dist/SHA256SUMS`).
 
 `make verify-dist` checks `dist/engine` against that hash, then rebuilds from the checked-out source
 and compares. Two clean builds on one machine matched. Run `make dist` again after any change to the engine sources.
@@ -74,6 +74,20 @@ and compares. Two clean builds on one machine matched. Run `make dist` again aft
 On ARM hosts Option A runs under x86-64 emulation (not tested); Option B builds natively.
 
 ## Cold timings (`make docker-cold`)
+
+### Good and slow connections
+
+Measured on 2026-12-05 in a separate session from the runs further down; per-run values, engine commit
+and link speed were not recorded here.
+
+| Option | Good connection | Slow link |
+|---|---|---|
+| A: `Dockerfile.prebuilt` | **23.4 s** (median of 3) | not measured |
+| B: `Dockerfile` | **69.4 s** | 527 s: **over the 180 s limit** (image pull 461.5 s, compile about 29 s) |
+
+Option B meets the limit on a good connection only; its time is dominated by the toolchain download.
+
+### Earlier runs on a varying link
 
 2026-12-05, about 16:30 IST, engine `89de506`, with the bundled sample. The link speed varied during
 the runs.
@@ -131,3 +145,95 @@ have.
 
 One run of `dist/engine` (engine `89de506`) on the full raw data wrote 3,695 rows in 4.2 s (reported
 by the engine, no container).
+
+## Rebuilding the model artifacts (`make train`)
+
+Needs [uv](https://docs.astral.sh/uv/) (package versions pinned by `research/*/uv.lock`; the first run
+may download them), cargo and the full data set in `data/raw`.
+
+```sh
+make train
+```
+
+It copies the committed `research/` tree under `target/`, builds the data panel from `data/raw`, runs
+the C1, C3, C4 and C5 models, writes the golden files, and then checks that:
+
+- `src/artifacts/c4_model.json` and `tests/golden/c5_tail.csv` match the committed files (numeric
+  tolerance 1e-6, set with `TOL=`);
+- the engine reproduces every row of the regenerated full golden file (parity test).
+
+Measured 2026-12-05 (8 threads, packages already cached): both files byte-identical, parity passed,
+**462 s** total (data panel 13 s, models and golden files 409 s, parity 39 s).
+
+The two filter parameter sets (`research/model/out/L2own_params.json`, `L2slope_params.json`) are
+frozen inputs and are **not** refitted. Rerunning `make -C research/model fit` on 2026-12-05 gave
+different values, which changed the blend weights and the corrector.
+
+## Scale and throughput (`make bench-scale`)
+
+2026-12-05, about 21:35 IST, `dist/engine` from engine sources `c3efb44`, real data in `data/raw`,
+8 threads, 16 GB. Other workloads were running (load average about 4), so expect some variation.
+Times are process wall time; curve and thread rows are medians of 3, peak memory is the largest
+resident set of those runs. Stage times come from the engine (`ENGINE_TIMINGS=1`), in seconds.
+`STAGES="curve threads"` runs a subset; a full run took several minutes.
+
+### Real data, scaled down
+
+Default requests. "Issuers" keeps a fixed hash sample of issuers with all days; "days" keeps the most
+recent share of trade files (bond reports and curves stay whole).
+
+| Cut | Share | Trade rows | Output rows | Wall s | Peak MiB | parse | panel | filter | calibration | write |
+|---|---|---|---|---|---|---|---|---|---|---|
+| issuers | 10 % | 25,986 | 329 | 0.26 | 34 | 0.064 | 0.020 | 0.099 | 0.062 | 0.001 |
+| issuers | 25 % | 64,570 | 820 | 0.40 | 46 | 0.077 | 0.041 | 0.158 | 0.108 | 0.003 |
+| issuers | 50 % | 156,152 | 1,469 | 0.84 | 77 | 0.120 | 0.093 | 0.332 | 0.275 | 0.005 |
+| issuers | 100 % | 353,094 | 3,695 | 1.87 | 153 | 0.253 | 0.211 | 0.751 | 0.603 | 0.014 |
+| days | 10 % | 76,802 | 3,695 | 0.50 | 77 | 0.214 | 0.050 | 0.144 | 0.060 | 0.013 |
+| days | 25 % | 162,214 | 3,695 | 0.80 | 97 | 0.221 | 0.102 | 0.284 | 0.159 | 0.014 |
+| days | 50 % | 247,539 | 3,695 | 1.28 | 110 | 0.237 | 0.153 | 0.514 | 0.332 | 0.013 |
+| days | 100 % | 353,094 | 3,695 | 1.85 | 152 | 0.257 | 0.209 | 0.742 | 0.598 | 0.014 |
+
+Log-log fit against trade rows, and **extrapolation (not measured)** to 10 times the rows:
+
+| Cut | Time exponent | Time at 10x | Memory exponent | Memory at 10x |
+|---|---|---|---|---|
+| issuers | 0.77 | about 11 s | 0.58 | about 577 MiB |
+| days | 0.85 | about 13 s | 0.41 | about 393 MiB |
+
+The replicated run below measured more than these extrapolations (24.8 s, 1,358 MiB), so do not rely
+on them: the exponents are depressed by fixed costs in the small runs.
+
+### Throughput on the real history
+
+One request for every debenture ISIN (`INE…07/08`, 5,890 of them) on every trading day (1,192).
+
+| Measure | Value |
+|---|---|
+| Requests | 7,020,880, of which 3,353,495 priced (the rest matured or out of scope) |
+| Wall time (one run, including input parsing) | 79.1 s |
+| Rate | 88,714 requests/s; 42,374 priced valuations/s |
+| Peak memory | 3,164 MiB |
+| Stages (s) | parse 0.27, panel 0.21, filter 9.0, calibration 41.5, write 19.3 |
+
+Latency: single requests are not separable, so these are **per-day batches** of 5,890 requests, one
+process per day including the full history load, over 100 days spread across the history:
+p50 0.93 s, p95 1.75 s, p99 1.89 s.
+
+### Replicated x10 (synthetic stress test)
+
+The real data copied ten times under relabelled issuers. It tests memory and filter state, not market
+behaviour. 36,950 output rows in 24.8 s, peak 1,358 MiB; stages (s): parse 2.46, panel 2.69,
+filter 7.10, calibration 11.93, write 0.15. That is about 13 times the single-copy time.
+
+### Threads
+
+Full data, default requests, cores limited with `taskset`.
+
+| Cores | Wall s | Peak MiB | parse | panel | filter | calibration | write |
+|---|---|---|---|---|---|---|---|
+| 1 | 4.26 | 108 | 0.776 | 0.214 | 2.594 | 0.621 | 0.014 |
+| 2 | 2.76 | 129 | 0.426 | 0.212 | 1.482 | 0.612 | 0.014 |
+| 4 | 2.05 | 139 | 0.274 | 0.212 | 0.911 | 0.621 | 0.014 |
+| 8 | 1.86 | 157 | 0.264 | 0.213 | 0.740 | 0.604 | 0.013 |
+
+Parsing and filtering use the extra cores; panel and calibration do not, and they limit the speed-up.

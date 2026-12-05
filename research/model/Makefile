@@ -37,14 +37,21 @@ c5: c4
 golden: c5
 	$(PY) golden.py
 
-# robustness check (gap-matched masking, logged as C3_masked_lag0; writes research/eval/masking_C3.md)
-masking: c3
+# robustness check (gap-matched masking, logged as C3_masked_lag0 / C5_masked_lag0; writes research/eval/masking_C3.md, masking_C5.md)
+masking: c5
 	$(PY) mask.py --model C3 --lag $(LAG) $(LOG)
+	$(PY) mask.py --model C5 --lag $(LAG) $(LOG)
 
-# refit the two filters on burn-in (2022-23) only
+# Refit the filter parameters on burn-in (2022-23) only, with the procedure that produced the frozen
+# out/L2{fit,slope,own}_params.json: a pooled fit from default parameters, then the slope and per-ISIN fits
+# warm-started from it, all at curve lag 1 (Nelder-Mead, 60 evaluations each). Results go to *_refit_params.json
+# and never overwrite the frozen files, which were fitted on the earlier panel build (before the tax-free and
+# odd-first-coupon fixes); the budget-capped search also lands on different local optima from other starts.
+# Every model above (c1 .. c5, golden) reads the frozen files.
 fit:
-	$(PY) l2_eval.py --lag $(LAG) --fit --slope --name L2slope
-	L2_POOL=isin $(PY) l2_eval.py --lag $(LAG) --fit --name L2own
+	$(PY) l2_eval.py --lag 1 --fit --name L2fit_refit
+	$(PY) l2_eval.py --lag 1 --fit --slope --name L2slope_refit --params "$$(tr -d '\n ' < out/L2fit_refit_params.json)"
+	L2_POOL=isin $(PY) l2_eval.py --lag 1 --fit --name L2own_refit --params "$$(tr -d '\n ' < out/L2fit_refit_params.json)"
 
 # calibration report for the shipped model: docs/CALIBRATION.md + docs/figures/*.png
 MODEL ?= C5

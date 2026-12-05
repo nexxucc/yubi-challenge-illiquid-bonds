@@ -2,10 +2,11 @@
 //! Raw files are untrusted: every bad row/file is skipped and counted, never a panic.
 //! Semantics mirror `research/data/common.py` + `build.py` (parity reference).
 
-use crate::csv::{f64_field, latin1, lines, par_map, split_plain, split_quoted};
+use crate::csv::{f64_field, latin1, lines, split_plain, split_quoted};
 use crate::date::{self, Day};
 use crate::dict::{FxMap, Interner};
 use crate::json::{self, Val};
+use crate::par;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -122,7 +123,7 @@ pub fn load_trades(dir: &Path, isins: &mut Interner, st: &mut Stats) -> Trades {
     let groups: Vec<&[PathBuf]> = files
         .chunks(files.len().div_ceil(nthreads).max(1))
         .collect();
-    let parts = par_map(&groups, |g| {
+    let parts = par::map(&groups, par::threads(), |g| {
         let (mut li, mut t, mut s) = (Interner::default(), Trades::default(), Stats::default());
         for p in g.iter() {
             match std::fs::read(p) {
@@ -345,7 +346,7 @@ pub fn load_static(dir: &Path, st: &mut Stats) -> Vec<Static> {
     let groups: Vec<&[PathBuf]> = files
         .chunks(files.len().div_ceil(nthreads).max(1))
         .collect();
-    let parts = par_map(&groups, |g| {
+    let parts = par::map(&groups, par::threads(), |g| {
         let (mut acc, mut s) = (FxMap::default(), Stats::default());
         for p in g.iter() {
             match std::fs::read(p) {
@@ -454,7 +455,7 @@ pub fn interp(t: &[f64], z: &[f64], x: f64) -> f64 {
 /// Load all `zero_rates_*.json`. Drops placeholder zeros (≤ 0) and nulls; first (date, tenor) wins.
 pub fn load_curves(dir: &Path, st: &mut Stats) -> Curves {
     let files = find_files(dir, "zero_rates_", ".json");
-    let parsed = par_map(&files, |p| match std::fs::read(p) {
+    let parsed = par::map(&files, par::threads(), |p| match std::fs::read(p) {
         Ok(b) => json::parse_array_of_objects(&b).map_err(|_| "ccil: bad json (file skipped)"),
         Err(_) => Err("ccil: unreadable file"),
     });

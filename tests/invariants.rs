@@ -315,3 +315,41 @@ fn empty_input_is_a_clean_error() {
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
 }
+
+/// I8 across thread counts: the binary writes the same bytes on one thread and on many.
+#[test]
+fn output_bytes_do_not_depend_on_thread_count() {
+    // Long enough that the corrector stage has several blocks to share out.
+    let root = fixture("inv_threads", 250, 250, "");
+    let all = days(250);
+    let mut reqs = String::from("valuation_date,isin\n");
+    for k in [249usize, 3, 120, 0, 200] {
+        for (isin, ..) in BONDS {
+            writeln!(reqs, "{},{isin}", date::format(all[k])).unwrap();
+        }
+    }
+    let req_file = root.join("requests.csv");
+    std::fs::write(&req_file, reqs).unwrap();
+    let run = |threads: &str| {
+        let out = root.join(format!("out{threads}"));
+        let status = Command::new(env!("CARGO_BIN_EXE_engine"))
+            .env("ENGINE_THREADS", threads)
+            .arg("run")
+            .arg("--in")
+            .arg(&root)
+            .arg("--out")
+            .arg(&out)
+            .arg("--requests")
+            .arg(&req_file)
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success());
+        std::fs::read(out.join("predictions.csv")).unwrap()
+    };
+    let one = run("1");
+    assert_eq!(one.iter().filter(|&&b| b == b'\n').count(), 26);
+    for threads in ["2", "3", "8"] {
+        assert!(run(threads) == one, "{threads} threads");
+    }
+}

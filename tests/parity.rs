@@ -36,7 +36,13 @@ fn c5_golden_tail() {
             zero_pct: p.zero_pct[r],
         })
         .collect();
-    let values = model::value(&d, &p, &targets);
+    let values = model::value_with_threads(&d, &p, &targets, 8);
+    // Every field, bit for bit, as on a single thread.
+    let single = model::value_with_threads(&d, &p, &targets, 1);
+    assert_eq!(values.len(), single.len());
+    for (a, b) in values.iter().zip(&single) {
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+    }
     let by_key: HashMap<(String, &str), usize> = rows
         .iter()
         .enumerate()

@@ -35,6 +35,17 @@ def test_q95_adapts_against_shipped_max():
     assert t95[(0, 6)] > t95[(0, 5)] and raw[(0, 6)] < raw[(0, 5)]
 
 
+def test_recal_pick_rejects_ineligible():
+    from recal import pick
+    rows = [({"v": 1}, {"w90": 10.0, "c90": 0.89, "c95": 0.95}), ({"v": 2}, {"w90": 12.0, "c90": 0.91, "c95": 0.951})]
+    assert pick(rows, (0.90, 0.95))[0] == {"v": 2}
+    try:
+        pick(rows, (0.92, 0.95))
+    except ValueError:
+        return
+    raise AssertionError("expected ValueError when no variant reaches the coverage floor")
+
+
 def test_coverage_verdict_boundary():
     from coverage import verdict
     assert verdict(8900, 10000, 0.90) == "ok" and verdict(9100, 10000, 0.90) == "ok"
@@ -44,5 +55,6 @@ def test_coverage_verdict_boundary():
 if __name__ == "__main__":
     test_alpha_goes_through_zero_and_back()
     test_q95_adapts_against_shipped_max()
+    test_recal_pick_rejects_ineligible()
     test_coverage_verdict_boundary()
     print("test_calib ok")

@@ -19,7 +19,7 @@ BUILDKIT_IMAGE := moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913
 COLD_PLATFORM = $(if $(filter Dockerfile.prebuilt,$(notdir $(DOCKERFILE))),--platform linux/amd64)
 DATA_MOUNT = $(if $(DATA),-v "$(abspath $(DATA)):/data:ro")
 
-.PHONY: e2e verify-dist run run-prebuilt docker-build check eval bench docker-cold dist
+.PHONY: bench-scale train e2e verify-dist run run-prebuilt docker-build check eval bench docker-cold dist
 
 ## One command: build the image and price the sample data (or DATA=dir) into OUT/.
 run: docker-build
@@ -92,3 +92,13 @@ verify-dist:
 ## End-to-end check of the committed tree (see scripts/e2e.sh for RAW= and COLD=1).
 e2e:
 	./scripts/e2e.sh
+
+## Rebuild the model artifacts from data/raw and compare them with the committed ones.
+train:
+	./scripts/train.sh
+
+## Scale, throughput and thread benchmark on the full data set (RAW=dir, ENGINE=binary, STAGES="curve ...").
+RAW    ?= data/raw
+ENGINE ?= dist/engine
+bench-scale:
+	python3 scripts/bench_scale.py "$(RAW)" "$(ENGINE)" target/bench-scale $(STAGES)

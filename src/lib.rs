@@ -15,6 +15,8 @@ pub mod json;
 pub mod kalman;
 pub mod model;
 pub mod panel;
+pub mod par;
 pub mod predict;
 pub mod schedule;
 pub mod tiers;
+pub mod timing;

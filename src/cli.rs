@@ -20,7 +20,9 @@ pub enum Command {
 pub const USAGE: &str =
     "usage: engine run --in <data_dir> --out <out_dir> [--requests <csv>] [--model <model.bin>]
        engine eval --in <data_dir>
-       engine version";
+       engine version
+env:   ENGINE_THREADS=<n>  worker threads (default: cores, max 8); output does not depend on it
+       ENGINE_TIMINGS=1    per-stage seconds on stderr";
 
 /// Parse arguments (without argv[0]). Returns a message on bad input; never panics.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {

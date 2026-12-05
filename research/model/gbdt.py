@@ -33,6 +33,8 @@ FEATS = ["gap", "tau_y", "coupon_pct", "tier", "tf", "w", "sig_base", "lsig_rati
 GRID = [dict(objective=o, num_leaves=nl, min_data_in_leaf=md, learning_rate=0.03, feature_fraction=0.8,
              bagging_fraction=0.8, bagging_freq=1, lambda_l2=1.0)
         for o in ("huber", "l1", "l2") for nl in (15, 63) for md in (100, 400)]
+EXTRA = ["freq60"]  # optional features (--extra); FEATS is the frozen C4 list
+USE = list(FEATS)
 BASE = dict(verbose=-1, seed=0, deterministic=True, force_row_wise=True, num_threads=4)
 
 
@@ -47,9 +49,15 @@ def day_lookup(day: np.ndarray, val: np.ndarray, at: np.ndarray, back: int) -> t
 
 
 def features(base: str, lag: int) -> pl.DataFrame:
-    r = pl.read_parquet(C.OUT / f"pred_{base}_lag{lag}.parquet")
-    p = C.load_panel().select("isin", "date", "issuer_code", "credit_tier", "tax_free", "tau_y", "coupon_pct")
     gap = prepare(lag).select("isin", "date", "gap")  # model_spec §5 gap (sessions since last usable own row)
+    return features_from(pl.read_parquet(C.OUT / f"pred_{base}_lag{lag}.parquet"), gap)
+
+
+def features_from(r: pl.DataFrame, gap: pl.DataFrame) -> pl.DataFrame:
+    """Features of every row of r (the score rows: isin, date, day, bucket, y, zref, mu, mu_own, sig_own, mu_pool,
+    sig_pool, w) from rows of r dated before each row; gap = (isin, date, gap)."""
+    p = C.load_panel().select("isin", "date", "issuer_code", "credit_tier", "tax_free", "tau_y", "coupon_pct")
+    r = r.drop([c for c in ("credit_tier", "tax_free", "gap") if c in r.columns])
     t = r.join(p, on=["isin", "date"], how="left").join(gap, on=["isin", "date"], how="left").with_columns(
         sig_base=pl.col("w") * pl.col("sig_own").fill_null(0) + (1 - pl.col("w")) * pl.col("sig_pool"),
         res=pl.col("y") - pl.col("mu")).sort("isin", "date")
@@ -74,13 +82,18 @@ def features(base: str, lag: int) -> pl.DataFrame:
         ok = k >= 0
         iss_r[io[ok]] = dm[k[ok]]; iss_age[io[ok]] = (d - ud[np.maximum(k, 0)])[ok]
         iss_n5[io] = np.searchsorted(d, d) - np.searchsorted(d, d - 5)
-    return t.with_columns(pl.Series("mkt_r1", mkt1), pl.Series("mkt_r5", mkt5), pl.Series("iss_r", iss_r),
+    # freq60: the ISIN's score rows with day in [t - 60, t - 1]
+    freq = np.zeros(t.height)
+    for idx in t.with_row_index("i").group_by("isin").agg("i")["i"]:
+        ii = idx.to_numpy(); d = day[ii]; o = np.argsort(d, kind="stable"); d, io = d[o], ii[o]
+        freq[io] = np.searchsorted(d, d) - np.searchsorted(d, d - 60)
+    return t.with_columns(pl.Series("freq60", freq), pl.Series("mkt_r1", mkt1), pl.Series("mkt_r5", mkt5), pl.Series("iss_r", iss_r),
                           pl.Series("iss_age", iss_age), pl.Series("iss_n5", iss_n5)).sort("day", "isin")
 
 
 def fit(x: pl.DataFrame, params: dict, rounds: int) -> lgb.Booster:
-    return lgb.train({**BASE, **params}, lgb.Dataset(x.select(FEATS).to_numpy(), x["res"].to_numpy(),
-                                                     feature_name=FEATS, free_raw_data=False), num_boost_round=rounds)
+    return lgb.train({**BASE, **params}, lgb.Dataset(x.select(USE).to_numpy(), x["res"].to_numpy(),
+                                                     feature_name=USE, free_raw_data=False), num_boost_round=rounds)
 
 
 def select(t: pl.DataFrame) -> tuple[dict, int, list]:
@@ -88,10 +101,10 @@ def select(t: pl.DataFrame) -> tuple[dict, int, list]:
     yv = va["res"].to_numpy(); base_mae = float(np.mean(np.abs(yv)))
     log, best = [], (np.inf, None, 0)
     for g in GRID:
-        b = lgb.train({**BASE, **g, "metric": "l1"}, lgb.Dataset(tr.select(FEATS).to_numpy(), tr["res"].to_numpy()),
-                      num_boost_round=1500, valid_sets=[lgb.Dataset(va.select(FEATS).to_numpy(), yv)],
+        b = lgb.train({**BASE, **g, "metric": "l1"}, lgb.Dataset(tr.select(USE).to_numpy(), tr["res"].to_numpy()),
+                      num_boost_round=1500, valid_sets=[lgb.Dataset(va.select(USE).to_numpy(), yv)],
                       callbacks=[lgb.early_stopping(100, verbose=False)])
-        mae = float(np.mean(np.abs(yv - b.predict(va.select(FEATS).to_numpy(), num_iteration=b.best_iteration))))
+        mae = float(np.mean(np.abs(yv - b.predict(va.select(USE).to_numpy(), num_iteration=b.best_iteration))))
         log.append({**g, "rounds": b.best_iteration, "mae_2023": round(mae, 4)})
         if mae < best[0]:
             best = (mae, g, max(b.best_iteration, 1))
@@ -106,20 +119,22 @@ def main():
     ap.add_argument("--burn-corr", default="oos", choices=["oos", "none"],
                     help="2023 rows: out-of-sample 2022-fit correction, or none (no correction on or before BURN_IN_END)")
     ap.add_argument("--lag", type=int, default=0); ap.add_argument("--log", action="store_true")
+    ap.add_argument("--extra", nargs="*", default=[], choices=EXTRA, help="features added to the C4 list")
     a = ap.parse_args()
+    USE[:] = FEATS + a.extra
     t0 = time.time()
     t = features(a.base, a.lag)
     params, rounds, sel_log = select(t)
     corr = np.zeros(t.height)
     m23 = (t["date"] > SEL_FIT_END) & (t["date"] <= SEL_END)
     if a.burn_corr == "oos":
-        corr[m23.to_numpy()] = fit(t.filter(t["date"] <= SEL_FIT_END), params, rounds).predict(t.filter(m23).select(FEATS).to_numpy())
+        corr[m23.to_numpy()] = fit(t.filter(t["date"] <= SEL_FIT_END), params, rounds).predict(t.filter(m23).select(USE).to_numpy())
     frozen = fit(t.filter(pl.col("date") <= SEL_END), params, rounds) if a.mode == "frozen" else None
     for name, lo, hi in C.FOLDS:
         m = t["date"].is_between(lo, hi).to_numpy()
         mdl = frozen if frozen is not None else fit(t.filter(pl.col("date") < lo), params, rounds)
-        corr[m] = mdl.predict(t.filter(pl.col("date").is_between(lo, hi)).select(FEATS).to_numpy())
-    imp = dict(zip(FEATS, (mdl.feature_importance("gain") / mdl.feature_importance("gain").sum()).round(3).tolist()))
+        corr[m] = mdl.predict(t.filter(pl.col("date").is_between(lo, hi)).select(USE).to_numpy())
+    imp = dict(zip(USE, (mdl.feature_importance("gain") / mdl.feature_importance("gain").sum()).round(3).tolist()))
     print("gain share (last model):", dict(sorted(imp.items(), key=lambda kv: -kv[1])))
     u = t.with_columns(pl.Series("corr", corr)).with_columns(mu=pl.col("mu") + pl.col("corr"), sigma=pl.col("sig_base"))
     u, mu, sig, q90, q95 = conformal_layer(u, "bucket_risk", 500, 0.01, 0.01, 10)
@@ -128,10 +143,11 @@ def main():
         pl.Series("lo90", mu - q90 * sig), pl.Series("hi90", mu + q90 * sig),
         pl.Series("lo95", mu - q95 * sig), pl.Series("hi95", mu + q95 * sig))
     out.write_parquet(C.OUT / f"pred_{a.name}_lag{a.lag}.parquet")
-    u.select("isin", "date", *FEATS, "corr").write_parquet(C.OUT / f"feat_{a.name}_lag{a.lag}.parquet")
+    u.select("isin", "date", *dict.fromkeys(FEATS + EXTRA + USE), "corr").write_parquet(C.OUT / f"feat_{a.name}_lag{a.lag}.parquet")
     if frozen is not None:
         (C.OUT / f"{a.name}_model.json").write_text(json.dumps(frozen.dump_model(), indent=0))
-    (C.OUT / f"{a.name}_gbdt.json").write_text(json.dumps({"params": params, "rounds": rounds, "mode": a.mode,
+        frozen.save_model(str(C.OUT / f"{a.name}_model.txt"))
+    (C.OUT / f"{a.name}_gbdt.json").write_text(json.dumps({"features": USE, "params": params, "rounds": rounds, "mode": a.mode,
                                                            "selection": sel_log, "gain_share": imp}, indent=1))
     inc = pl.read_parquet(C.OUT / f"pred_{a.base}_lag{a.lag}.parquet")
     # paired block bootstrap vs the base on MAE and CRPS (winkler90 p comes from evaluate)

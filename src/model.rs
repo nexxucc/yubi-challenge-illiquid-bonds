@@ -1,18 +1,25 @@
 //! Frozen model C5 (model_spec v2.0): own-bond filter + pooled issuer filter, stacked by
-//! liquidity bucket, regime-scaled sigma, then conformal intervals. One pass over trading days: for each day, predict from state built on
-//! earlier days only, then absorb that day's rows. No-lookahead holds by construction.
+//! liquidity bucket, regime-scaled sigma, then conformal intervals.
+//!
+//! Four stages: (1) Kalman filters, one task per issuer pool (pools share no state), in parallel;
+//! (2) tiers, fallback levels and history, in session order; (3) the residual corrector, a pure
+//! function of each row, in parallel; (4) conformal intervals, in session order. Every stage
+//! forecasts a session before absorbing it, so no-lookahead holds by construction.
 
 use crate::artifacts::{
     BURNIN_MEDIAN_SPREAD_BP, LIQ_GROUPS, PRIOR_SPREAD_BP, Q_STATIC, RISK_GROUPS,
 };
 use crate::conformal::{self, Group, Scores, Q};
 use crate::date::{self, Day};
+use crate::dict::FxMap;
 use crate::features::History;
 use crate::gbdt::{Ensemble, N_FEATURES};
 use crate::io::Data;
 use crate::kalman::{Filter, Params, REF_TTV_LAKH};
 use crate::panel::{median, Panel, BURN_IN_END, MIN_TAU_Y};
+use crate::par;
 use crate::tiers::Tiers;
+use crate::timing;
 use std::collections::{BTreeMap, VecDeque};
 
 /// Own-bond filter (pooling key = ISIN). Source: `c3_params.json` (`own`).
@@ -166,16 +173,116 @@ fn burn_end() -> Day {
     date::days_from_civil(y, m, d)
 }
 
-/// Everything accumulated from days already processed.
+/// What the filters say about one row before its session is absorbed.
+#[derive(Debug, Clone, Copy, Default)]
+struct Filtered {
+    pooled: Option<(f64, f64)>,
+    own: Option<(f64, f64)>,
+    /// Sessions since the ISIN's own last usable trade.
+    days_since: Option<u32>,
+}
+
+/// The work of one issuer pool: indices into the score rows and into the targets, in session order.
+#[derive(Debug, Default)]
+struct Pool {
+    rows: Vec<usize>,
+    targets: Vec<usize>,
+}
+
+/// Run the pooled filter of one issuer and the own filters of its bonds over all their sessions.
+/// Returns the forecasts for `pool.rows` and for `pool.targets`, in the same order.
+fn filter_pool(
+    p: &Panel,
+    rows: &[usize],
+    targets: &[Target],
+    tday: &[u32],
+    pool: &Pool,
+) -> (Vec<Filtered>, Vec<Filtered>) {
+    let mut issuer = Filter::default();
+    // Per ISIN: own filter and the session of its last usable trade.
+    let mut bonds: FxMap<u32, (Filter, Option<u32>)> = FxMap::default();
+    let mut ph = Vec::new();
+    let predict = |issuer: &Filter,
+                   bonds: &FxMap<u32, (Filter, Option<u32>)>,
+                   isin: u32,
+                   tau_y: f64,
+                   day: u32| {
+        let bond = bonds.get(&isin);
+        Filtered {
+            pooled: issuer.predict(&POOL, isin, tau_y, day),
+            own: bond.and_then(|b| b.0.predict(&OWN, isin, tau_y, day)),
+            days_since: bond.and_then(|b| b.1).map(|l| day.saturating_sub(l)),
+        }
+    };
+    let mut for_rows = Vec::with_capacity(pool.rows.len());
+    let mut for_targets = Vec::with_capacity(pool.targets.len());
+    let (mut r, mut t) = (0, 0);
+    loop {
+        let row_day = pool.rows.get(r).map(|&i| p.day_idx[rows[i]]);
+        let target_day = pool.targets.get(t).map(|&i| tday[i]);
+        let Some(day) = row_day.into_iter().chain(target_day).min() else {
+            break;
+        };
+        while pool.targets.get(t).is_some_and(|&i| tday[i] == day) {
+            let tg = &targets[pool.targets[t]];
+            for_targets.push(predict(&issuer, &bonds, tg.isin, tg.tau_y, day));
+            t += 1;
+        }
+        let start = r;
+        while pool.rows.get(r).is_some_and(|&i| p.day_idx[rows[i]] == day) {
+            let k = rows[pool.rows[r]];
+            for_rows.push(predict(&issuer, &bonds, p.isin[k], p.tau_y[k], day));
+            r += 1;
+        }
+        let today = &pool.rows[start..r];
+        if today.is_empty() {
+            continue;
+        }
+        if issuer.has_state() {
+            issuer.advance(&POOL, day);
+            for &i in today {
+                issuer.add_bond(&POOL, p.isin[rows[i]]);
+            }
+        }
+        for &i in today {
+            let k = rows[i];
+            if !p.outlier[k] {
+                issuer.update(
+                    &POOL,
+                    p.isin[k],
+                    p.tau_y[k],
+                    p.ttv_lakh[k],
+                    p.spread_bp[k],
+                    day,
+                    &mut ph,
+                );
+            }
+        }
+        for &i in today {
+            let k = rows[i];
+            let (own, last_use) = bonds.entry(p.isin[k]).or_default();
+            own.advance(&OWN, day);
+            if p.outlier[k] {
+                continue;
+            }
+            own.update(
+                &OWN,
+                p.isin[k],
+                p.tau_y[k],
+                p.ttv_lakh[k],
+                p.spread_bp[k],
+                day,
+                &mut ph,
+            );
+            *last_use = Some(day);
+        }
+    }
+    (for_rows, for_targets)
+}
+
+/// Cross-sectional state accumulated from sessions already processed.
 struct State {
-    own: Vec<Filter>,
-    pool: Vec<Filter>,
-    last_use: Vec<Option<u32>>,
     levels: Vec<Level>,
-    groups: Vec<Group>,
-    /// Scores with the final sigma (calibration) and with the blend sigma (regime).
-    pooled: Scores,
-    raw: Scores,
     history: History,
 }
 
@@ -192,14 +299,12 @@ struct Point {
 }
 
 impl State {
-    fn point(&self, d: &Data, pool_id: &[u32], t: &Target, day: u32, tier: i32) -> Point {
+    fn point(&self, d: &Data, f: &Filtered, t: &Target, day: u32, tier: i32) -> Point {
         let s = &d.statics[t.static_idx as usize];
-        let days_since = self.last_use[t.isin as usize].map(|l| day.saturating_sub(l));
+        let days_since = f.days_since;
         let mut bucket = gap_bucket(days_since);
         let ref_var = |p: &Params| p.obs_var(REF_TTV_LAKH);
-        let pooled =
-            self.pool[pool_id[t.static_idx as usize] as usize].predict(&POOL, t.isin, t.tau_y, day);
-        if pooled.is_none() {
+        if f.pooled.is_none() {
             bucket = COLD_ISSUER;
         }
         let fallback = || {
@@ -211,14 +316,17 @@ impl State {
             });
             (lvl, COLD_SIGMA_BP)
         };
-        let pool = pooled.map_or_else(fallback, |(m, v)| (m, (v + ref_var(&POOL)).sqrt()));
-        let own_state = self.own[t.isin as usize].predict(&OWN, t.isin, t.tau_y, day);
-        let w = if own_state.is_some() {
+        let pool = f
+            .pooled
+            .map_or_else(fallback, |(m, v)| (m, (v + ref_var(&POOL)).sqrt()));
+        let w = if f.own.is_some() {
             OWN_WEIGHT[bucket]
         } else {
             0.0
         };
-        let own = own_state.map_or_else(fallback, |(m, v)| (m, (v + ref_var(&OWN)).sqrt()));
+        let own = f
+            .own
+            .map_or_else(fallback, |(m, v)| (m, (v + ref_var(&OWN)).sqrt()));
         let (mut spread, mut sigma) = pool;
         if w > 0.0 {
             spread = w * own.0 + (1.0 - w) * spread;
@@ -236,16 +344,15 @@ impl State {
         }
     }
 
-    /// §9.2 inputs and the §9.3 correction (0 for dates inside the burn-in).
-    fn correct(
+    /// §9.2 corrector inputs.
+    fn features(
         &self,
         d: &Data,
-        corrector: &Ensemble,
         t: &Target,
         pt: &Point,
         day: u32,
         issuer: u32,
-    ) -> ([f64; N_FEATURES], f64) {
+    ) -> [f64; N_FEATURES] {
         let s = &d.statics[t.static_idx as usize];
         let h = self.history.recent(day, t.isin, issuer);
         // Same floating-point route as the reference: blend in yield bp, then subtract.
@@ -254,7 +361,7 @@ impl State {
             Some(g) if pt.bucket < COLD => f64::from(g),
             _ => f64::NAN,
         };
-        let x = [
+        [
             gap,
             t.tau_y,
             s.coupon_pct.unwrap_or(f64::NAN),
@@ -274,13 +381,7 @@ impl State {
             h.market_r1,
             h.market_r5,
             BUCKET_CODE[pt.bucket],
-        ];
-        let c = if t.date > burn_end() {
-            corrector.predict(&x)
-        } else {
-            0.0
-        };
-        (x, c)
+        ]
     }
 }
 
@@ -297,6 +398,24 @@ fn blended_yield_bp(zero_pct: f64, pt: &Point) -> f64 {
 
 /// Value every target. Output is in input order.
 pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
+    value_with_threads(d, p, targets, par::threads())
+}
+
+/// One row after stage 2: its point forecast and corrector inputs.
+struct Prepared {
+    pt: Point,
+    x: [f64; N_FEATURES],
+    date: Day,
+}
+
+/// `value` on a chosen number of threads; the result is the same for every choice.
+pub fn value_with_threads(
+    d: &Data,
+    p: &Panel,
+    targets: &[Target],
+    threads: usize,
+) -> Vec<Valuation> {
+    let clock = std::time::Instant::now();
     // Pooling key id per static row: issuer code × tax-free.
     let mut keys: BTreeMap<(&str, bool), u32> = BTreeMap::new();
     let pool_id: Vec<u32> = d
@@ -314,7 +433,6 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
         *id = i as u32;
     }
     let issuer: Vec<u32> = d.statics.iter().map(|s| codes[s.issuer_code()]).collect();
-    let mut tiers = Tiers::new(codes.len());
 
     let tday: Vec<u32> = targets
         .iter()
@@ -322,37 +440,43 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
         .collect();
     let mut order: Vec<usize> = (0..targets.len()).collect();
     order.sort_by_key(|&i| tday[i]);
+    let last_target = order.last().map_or(0, |&i| tday[i]);
 
-    // Model rows: valid & price_ok, already in (date, isin name) order.
+    // Model rows: valid & price_ok, already in (date, isin name) order, up to the last target.
     let rows: Vec<usize> = (0..p.len())
-        .filter(|&r| p.valid[r] && p.price_ok[r])
+        .filter(|&r| p.valid[r] && p.price_ok[r] && p.day_idx[r] <= last_target)
         .collect();
 
-    let mut st = State {
-        own: vec![Filter::default(); d.isins.len()],
-        pool: vec![Filter::default(); keys.len()],
-        last_use: vec![None; d.isins.len()],
-        levels: vec![Level::default(); 35],
-        groups: vec![Group::default(); GROUPS],
-        pooled: Scores::default(),
-        raw: Scores::default(),
-        history: History::new(d.isins.len(), codes.len()),
-    };
-    // Compiled in and covered by a test, so this cannot depend on the input.
-    let corrector = Ensemble::embedded().expect("compiled-in corrector model");
-    let blank = Valuation {
-        spread_bp: 0.0,
-        sigma_bp: 1.0,
-        q: [1.0; 2],
-        unbounded: true,
-        bucket: COLD_ISSUER,
-        days_since: None,
-        tier: 0,
-        corr_bp: 0.0,
-        features: [f64::NAN; N_FEATURES],
-    };
-    let mut out = vec![blank; targets.len()];
+    // 1. Filters, one task per pool.
+    let mut pools: Vec<Pool> = Vec::new();
+    pools.resize_with(keys.len(), Pool::default);
+    for (i, &r) in rows.iter().enumerate() {
+        pools[pool_id[p.static_idx[r] as usize] as usize]
+            .rows
+            .push(i);
+    }
+    for &i in &order {
+        pools[pool_id[targets[i].static_idx as usize] as usize]
+            .targets
+            .push(i);
+    }
+    // Largest pools first, so the longest task does not start last.
+    pools.sort_by_key(|x| std::cmp::Reverse(x.rows.len()));
+    let filtered = par::map(&pools, threads, |pool| {
+        filter_pool(p, &rows, targets, &tday, pool)
+    });
+    let mut row_f = vec![Filtered::default(); rows.len()];
+    let mut target_f = vec![Filtered::default(); targets.len()];
+    for (pool, (for_rows, for_targets)) in pools.iter().zip(filtered) {
+        for (&i, f) in pool.rows.iter().zip(for_rows) {
+            row_f[i] = f;
+        }
+        for (&i, f) in pool.targets.iter().zip(for_targets) {
+            target_f[i] = f;
+        }
+    }
 
+    // 2. Tiers, fallback levels and history, session by session.
     let mut days: Vec<u32> = rows
         .iter()
         .map(|&r| p.day_idx[r])
@@ -360,13 +484,17 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
         .collect();
     days.sort_unstable();
     days.dedup();
-    let last_target = order.last().map_or(0, |&i| tday[i]);
 
+    let mut tiers = Tiers::new(codes.len());
+    let mut st = State {
+        levels: vec![Level::default(); 35],
+        history: History::new(d.isins.len(), codes.len()),
+    };
+    // Prepared rows in session order: each session's targets, then its score rows.
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(rows.len() + targets.len());
+    // Per session: (day, number of targets, number of score rows).
+    let mut sessions = Vec::with_capacity(days.len());
     let (mut next_row, mut next_t) = (0, 0);
-    let (mut buf, mut ph) = (Vec::new(), Vec::new());
-    // Per group: (blend-sigma score, final-sigma score) of today's rows.
-    let mut todays: Vec<Vec<(f64, f64)>> = vec![Vec::new(); GROUPS];
-    let mut finals = Vec::new();
     let mut residuals = Vec::new();
     for day in days {
         if day > last_target {
@@ -377,43 +505,24 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
             next_row += 1;
         }
         let today = &rows[start..next_row];
-        let mut qs: [Option<Q>; GROUPS] = [None; GROUPS];
         tiers.rank(day);
-        let m = conformal::regime(&st.raw, day, &mut buf);
 
-        // 1. Requests of this day.
+        let first_t = next_t;
         while next_t < order.len() && tday[order[next_t]] == day {
             let i = order[next_t];
             next_t += 1;
             let t = &targets[i];
             let k = t.static_idx as usize;
-            let pt = st.point(d, &pool_id, t, day, tiers.get(issuer[k]));
-            let g = conformal_group(pt.bucket, pt.tier, d.statics[k].tax_free);
-            let q = if t.tau_y <= MIN_TAU_Y {
-                conformal::pooled_only(&st.pooled, day, Q_STATIC[g], &mut buf)
-            } else {
-                *qs[g].get_or_insert_with(|| {
-                    st.groups[g].quantiles(&st.pooled, day, Q_STATIC[g], &mut buf)
-                })
-            };
-            let (features, corr) = st.correct(d, &corrector, t, &pt, day, issuer[k]);
-            out[i] = Valuation {
-                spread_bp: pt.spread + corr,
-                corr_bp: corr,
-                features,
-                sigma_bp: pt.sigma * m,
-                q: q.q,
-                unbounded: q.unbounded,
-                bucket: pt.bucket,
-                days_since: pt.days_since,
-                tier: pt.tier,
-            };
+            let pt = st.point(d, &target_f[i], t, day, tiers.get(issuer[k]));
+            let x = st.features(d, t, &pt, day, issuer[k]);
+            prepared.push(Prepared {
+                pt,
+                x,
+                date: t.date,
+            });
         }
-
-        // 2. Calibration scores of this day's trades (predicted from earlier days only).
-        todays.iter_mut().for_each(Vec::clear);
         residuals.clear();
-        for &r in today {
+        for (j, &r) in today.iter().enumerate() {
             let t = Target {
                 date: p.date[r],
                 isin: p.isin[r],
@@ -422,84 +531,28 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
                 zero_pct: p.zero_pct[r],
             };
             let k = t.static_idx as usize;
-            let pt = st.point(d, &pool_id, &t, day, tiers.get(issuer[k]));
-            let g = conformal_group(pt.bucket, pt.tier, d.statics[k].tax_free);
-            let (_, corr) = st.correct(d, &corrector, &t, &pt, day, issuer[k]);
+            let pt = st.point(d, &row_f[start + j], &t, day, tiers.get(issuer[k]));
+            let x = st.features(d, &t, &pt, day, issuer[k]);
             // History keeps the uncorrected residual; scores use the corrected forecast.
             let residual = p.way_pct[r] * 100.0 - blended_yield_bp(p.zero_pct[r], &pt);
             residuals.push((p.isin[r], issuer[k], residual, p.zero_pct[r]));
-            let err = (p.spread_bp[r] - (pt.spread + corr)).abs();
-            todays[g].push((err / pt.sigma, err / (pt.sigma * m)));
-        }
-        for (g, v) in todays.iter().enumerate() {
-            if v.is_empty() {
-                continue;
-            }
-            let q = *qs[g].get_or_insert_with(|| {
-                st.groups[g].quantiles(&st.pooled, day, Q_STATIC[g], &mut buf)
+            prepared.push(Prepared {
+                pt,
+                x,
+                date: t.date,
             });
-            finals.clear();
-            finals.extend(v.iter().map(|x| x.1));
-            st.groups[g].adapt(&q, &finals);
         }
-        // Appended only after every group of the day has its quantile.
-        for (g, v) in todays.iter().enumerate() {
-            for &(raw, s) in v {
-                st.groups[g].scores.push(day, s);
-                st.pooled.push(day, s);
-                st.raw.push(day, raw);
-            }
-        }
+        sessions.push((day, next_t - first_t, today.len()));
 
-        // 3. Absorb this day's observations.
+        // Absorb the session.
         for &(isin, iss, res, zero) in &residuals {
             st.history.add(day, isin, iss, res, zero * 100.0);
         }
-        let mut by_pool: Vec<(u32, usize)> = today
-            .iter()
-            .map(|&r| (pool_id[p.static_idx[r] as usize], r))
-            .collect();
-        by_pool.sort_by_key(|x| x.0); // stable: rows stay in ISIN order within a key
-        for g in by_pool.chunk_by(|a, b| a.0 == b.0) {
-            let f = &mut st.pool[g[0].0 as usize];
-            if f.has_state() {
-                f.advance(&POOL, day);
-                for &(_, r) in g {
-                    f.add_bond(&POOL, p.isin[r]);
-                }
-            }
-            for &(_, r) in g {
-                if !p.outlier[r] {
-                    f.update(
-                        &POOL,
-                        p.isin[r],
-                        p.tau_y[r],
-                        p.ttv_lakh[r],
-                        p.spread_bp[r],
-                        day,
-                        &mut ph,
-                    );
-                }
-            }
-        }
         let mut lv: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
         for &r in today {
-            let isin = p.isin[r];
-            let f = &mut st.own[isin as usize];
-            f.advance(&OWN, day);
             if p.outlier[r] {
                 continue;
             }
-            f.update(
-                &OWN,
-                isin,
-                p.tau_y[r],
-                p.ttv_lakh[r],
-                p.spread_bp[r],
-                day,
-                &mut ph,
-            );
-            st.last_use[isin as usize] = Some(day);
             let k = p.static_idx[r] as usize;
             let tier = tiers.get(issuer[k]);
             if !d.statics[k].tax_free {
@@ -513,6 +566,110 @@ pub fn value(d: &Data, p: &Panel, targets: &[Target]) -> Vec<Valuation> {
             st.levels[k].push(day, median(&mut v));
         }
     }
+
+    // 3. §9.3 correction (0 for dates inside the burn-in).
+    // Compiled in and covered by a test, so this cannot depend on the input.
+    let corrector = Ensemble::embedded().expect("compiled-in corrector model");
+    let chunks: Vec<&[Prepared]> = prepared.chunks(512).collect();
+    let corr: Vec<f64> = par::map(&chunks, threads, |c| {
+        c.iter()
+            .map(|r| {
+                if r.date > burn_end() {
+                    corrector.predict(&r.x)
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<f64>>()
+    })
+    .concat();
+
+    let clock = timing::lap("filter", clock);
+
+    // 4. Conformal intervals, session by session.
+    let blank = Valuation {
+        spread_bp: 0.0,
+        sigma_bp: 1.0,
+        q: [1.0; 2],
+        unbounded: true,
+        bucket: COLD_ISSUER,
+        days_since: None,
+        tier: 0,
+        corr_bp: 0.0,
+        features: [f64::NAN; N_FEATURES],
+    };
+    let mut out = vec![blank; targets.len()];
+    let mut groups = vec![Group::default(); GROUPS];
+    // Scores with the final sigma (calibration) and with the blend sigma (regime).
+    let mut pooled = Scores::default();
+    let mut raw = Scores::default();
+    let mut buf = Vec::new();
+    // Per group: (blend-sigma score, final-sigma score) of today's rows.
+    let mut todays: Vec<Vec<(f64, f64)>> = vec![Vec::new(); GROUPS];
+    let mut finals = Vec::new();
+    let mut ready = prepared.iter().zip(corr);
+    let (mut next_row, mut next_t) = (0, 0);
+    for (day, n_targets, n_rows) in sessions {
+        let mut qs: [Option<Q>; GROUPS] = [None; GROUPS];
+        let m = conformal::regime(&raw, day, &mut buf);
+
+        // Requests of this day.
+        for (&i, (r, corr)) in order[next_t..next_t + n_targets].iter().zip(ready.by_ref()) {
+            let t = &targets[i];
+            let g = conformal_group(
+                r.pt.bucket,
+                r.pt.tier,
+                d.statics[t.static_idx as usize].tax_free,
+            );
+            let q = if t.tau_y <= MIN_TAU_Y {
+                conformal::pooled_only(&pooled, day, Q_STATIC[g], &mut buf)
+            } else {
+                *qs[g]
+                    .get_or_insert_with(|| groups[g].quantiles(&pooled, day, Q_STATIC[g], &mut buf))
+            };
+            out[i] = Valuation {
+                spread_bp: r.pt.spread + corr,
+                corr_bp: corr,
+                features: r.x,
+                sigma_bp: r.pt.sigma * m,
+                q: q.q,
+                unbounded: q.unbounded,
+                bucket: r.pt.bucket,
+                days_since: r.pt.days_since,
+                tier: r.pt.tier,
+            };
+        }
+        next_t += n_targets;
+
+        // Calibration scores of this day's trades (predicted from earlier days only).
+        todays.iter_mut().for_each(Vec::clear);
+        for (&k, (r, corr)) in rows[next_row..next_row + n_rows].iter().zip(ready.by_ref()) {
+            let tax_free = d.statics[p.static_idx[k] as usize].tax_free;
+            let g = conformal_group(r.pt.bucket, r.pt.tier, tax_free);
+            let err = (p.spread_bp[k] - (r.pt.spread + corr)).abs();
+            todays[g].push((err / r.pt.sigma, err / (r.pt.sigma * m)));
+        }
+        next_row += n_rows;
+        for (g, v) in todays.iter().enumerate() {
+            if v.is_empty() {
+                continue;
+            }
+            let q = *qs[g]
+                .get_or_insert_with(|| groups[g].quantiles(&pooled, day, Q_STATIC[g], &mut buf));
+            finals.clear();
+            finals.extend(v.iter().map(|x| x.1));
+            groups[g].adapt(&q, &finals);
+        }
+        // Appended only after every group of the day has its quantile.
+        for (g, v) in todays.iter().enumerate() {
+            for &(blend, s) in v {
+                groups[g].scores.push(day, s);
+                pooled.push(day, s);
+                raw.push(day, blend);
+            }
+        }
+    }
+    timing::lap("calibration", clock);
     out
 }
 

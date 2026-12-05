@@ -100,28 +100,6 @@ pub fn f64_field(b: &[u8]) -> Option<f64> {
     s.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// Map `f` over `items` on up to `available_parallelism` scoped threads; output keeps input order.
-pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let n = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .clamp(1, 8);
-    if n == 1 || items.len() < 2 {
-        return items.iter().map(&f).collect();
-    }
-    let chunk = items.len().div_ceil(n);
-    let f = &f;
-    std::thread::scope(|s| {
-        let hs: Vec<_> = items
-            .chunks(chunk)
-            .map(|c| s.spawn(move || c.iter().map(f).collect::<Vec<R>>()))
-            .collect();
-        // A worker can only fail by panicking, which `panic = "abort"` turns into an abort anyway.
-        hs.into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
-    })
-}
-
 /// Latin-1 bytes → String (every byte maps to the same code point).
 pub fn latin1(b: &[u8]) -> String {
     b.iter().map(|&c| c as char).collect()

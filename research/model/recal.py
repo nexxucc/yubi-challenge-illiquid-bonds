@@ -2,7 +2,9 @@
 
 Step 1: Mondrian groups bucket_risk (R34 pooled) vs bucket_risk4 (R3, R4 separate), default settings.
 Step 2: on the step-1 grouping, grid over ACI gamma, window, regime short window and multiplier clamp.
-Rule: among variants whose 2023 coverage is >= nominal at 90 and 95 %, take the lowest 2023 winkler90.
+Rule: among variants whose 2023 coverage reaches the floor at 90 and 95 %, take the lowest 2023 winkler90; error if
+none does. Floor: step 1 the incumbent grouping's own 2023 coverage (default settings are below nominal 95 % in
+2023), step 2 nominal (0.90, 0.95).
 Both choices are written (pred_<name>grid = step 2, pred_<name> = step 1 with default settings) and scored on
 F1..F6 against C4; the step-2 variant failed the adoption gate (coverage below nominal on the test folds).
 `python recal.py --name C5 [--lag 0] [--log]`."""
@@ -50,8 +52,12 @@ def sel_score(r: pl.DataFrame) -> dict:
             "c90": float(c90.mean()), "c95": float(c95.mean()), "c90_t4": float(c90[t4].mean()), "c90_t3": float(c90[~t4 & (s["credit_tier"] == 3).to_numpy()].mean())}
 
 
-def pick(rows: list[tuple[dict, dict]]) -> tuple[dict, dict]:
-    ok = [x for x in rows if x[1]["c90"] >= 0.90 and x[1]["c95"] >= 0.95] or rows
+def pick(rows: list[tuple[dict, dict]], floor: tuple[float, float]) -> tuple[dict, dict]:
+    """Lowest 2023 winkler90 among variants with 2023 coverage >= floor (90 %, 95 %); error if none qualifies."""
+    ok = [x for x in rows if x[1]["c90"] >= floor[0] and x[1]["c95"] >= floor[1]]
+    if not ok:
+        raise ValueError(f"no variant reaches 2023 coverage {floor}: " + "; ".join(
+            f"{v} c90={s['c90']:.4f} c95={s['c95']:.4f}" for v, s in rows))
     return min(ok, key=lambda x: x[1]["w90"])
 
 
@@ -66,7 +72,9 @@ def main():
     for m in ("bucket_risk", "bucket_risk4"):
         v = {**DEFAULT, "mondrian": m}; s = sel_score(run(t, v)); rows.append((v, s))
         print("step1", m, {k: round(x, 4) for k, x in s.items()})
-    v1, _ = pick(rows)
+    # step 1 compares groupings at the incumbent's settings, which are below nominal 95 % in 2023 (.9476):
+    # a grouping qualifies if it does not lower the incumbent grouping's 2023 coverage at either level
+    v1, _ = pick(rows, (rows[0][1]["c90"], rows[0][1]["c95"]))
     grid = []
     for g, w, rg, clip in itertools.product((0.005, 0.01, 0.02), (250, 500), (0, 5, 10, 20), ((0.7, 2.0), (0.5, 3.0))):
         if rg == 0 and clip != (0.7, 2.0):
@@ -74,7 +82,7 @@ def main():
         v = {**v1, "gamma": g, "window": w, "regime": rg, "clip": clip}
         s = sel_score(run(t, v)); grid.append((v, s))
         print("step2", g, w, rg, clip, {k: round(x, 4) for k, x in s.items()})
-    best, bs = pick(grid)
+    best, bs = pick(grid, (0.90, 0.95))
     print("step2 chosen on 2023:", best, {k: round(x, 4) for k, x in bs.items()})
     inc = pl.read_parquet(C.OUT / f"pred_{a.base}_lag{a.lag}.parquet")
     # the step-2 choice under-covered on F1..F6 (0.897 / 0.948), so it failed the adoption gate: kept as a

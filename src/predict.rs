@@ -7,6 +7,7 @@ use crate::model::{self, Target, Valuation, BUCKETS};
 use crate::panel::{bond_of, isin_out_of_scope, year_fraction, Panel, MIN_TAU_Y};
 use crate::schedule::Flows;
 use std::fmt::Write as _;
+use std::time::Instant;
 
 pub const HEADER: &str = "valuation_date,isin,status,clean_price,ytm_pct,spread_bp,sigma_bp,spread_lo90_bp,spread_hi90_bp,spread_lo95_bp,spread_hi95_bp,price_lo90,price_hi90,price_lo95,price_hi95,days_since_trade,liquidity_bucket,credit_tier";
 
@@ -108,6 +109,11 @@ fn cell(out: &mut String, v: f64) {
 
 /// Value all requests and render the CSV (one row per request, same order).
 pub fn run(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> String {
+    run_timed(d, p, requests, st).0
+}
+
+/// `run`, also returning when rendering started (the first part of the write stage).
+pub fn run_timed(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> (String, Instant) {
     let mut targets: Vec<Target> = Vec::new();
     let plans: Vec<Plan> = requests
         .iter()
@@ -152,6 +158,7 @@ pub fn run(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> String 
         })
         .collect();
     let values = model::value(d, p, &targets);
+    let rendering = Instant::now();
 
     let mut out = String::with_capacity(64 + requests.len() * 220);
     out.push_str(HEADER);
@@ -174,7 +181,7 @@ pub fn run(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> String 
         }
         out.push('\n');
     }
-    out
+    (out, rendering)
 }
 
 fn empty_row(out: &mut String, status: &str) {

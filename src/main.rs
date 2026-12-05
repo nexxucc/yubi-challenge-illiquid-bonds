@@ -1,6 +1,6 @@
 use engine::cli::{self, Command};
 use engine::io::{self, Data, Stats};
-use engine::{eval, panel, predict};
+use engine::{eval, panel, predict, timing};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -8,7 +8,9 @@ fn load(input: &Path) -> Result<(Data, panel::Panel), String> {
     if !input.is_dir() {
         return Err(format!("input dir {} not found", input.display()));
     }
+    let clock = std::time::Instant::now();
     let data = io::load(input);
+    let clock = timing::lap("parse", clock);
     report(&data.stats);
     if data.trades.is_empty() {
         eprintln!("warning: no trades found under {}", input.display());
@@ -17,6 +19,7 @@ fn load(input: &Path) -> Result<(Data, panel::Panel), String> {
         return Err("input needs nse_cbm_trades/, nse_bond_report/ and ccil_zero_rates/ with readable files".into());
     }
     let p = panel::build(&data);
+    timing::lap("panel", clock);
     Ok((data, p))
 }
 
@@ -69,13 +72,14 @@ fn execute(cmd: Command) -> Result<(), String> {
                 }
                 None => predict::default_requests(&data, &p),
             };
-            let csv = predict::run(&data, &p, &reqs, &mut st);
+            let (csv, writing) = predict::run_timed(&data, &p, &reqs, &mut st);
             report(&st);
             std::fs::create_dir_all(&out)
                 .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
             let file = out.join("predictions.csv");
             write_atomic(&file, csv.as_bytes())
                 .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            timing::lap("write", writing);
             eprintln!(
                 "engine: {} rows -> {} in {:.3} s",
                 reqs.len(),

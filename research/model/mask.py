@@ -1,4 +1,4 @@
-"""Gap-matched pseudo-illiquid masking robustness check for C2/C3 vs B1.
+"""Gap-matched pseudo-illiquid masking robustness check for C2/C3/C5 vs B1 (C5 also vs C3 on the same targets).
 
 Targets: in each test fold, 30 % of usable trades with an earlier own usable trade are candidates;
 each gets mask_gap g drawn from own-trade gaps >= 6 observed before the fold (minus 5-day purge),
@@ -8,7 +8,8 @@ ISIN's usable rows with day in (t - g, t) neither update any filter nor get scor
 from the issuer filter as well makes the check slightly conservative.
 
 Everything is recomputed on the masked data set (hidden rows are neither filter updates nor conformal
-scores): both Kalman filters, the blend, the regime multiplier and the Mondrian ACI quantiles (C2/C3), and
+scores): both Kalman filters, the blend, for C5 the residual corrector's features (from visible rows only; the
+frozen tree model itself is not refitted), the regime multiplier and the Mondrian ACI quantiles, and
 for B1 the carry prediction (last visible own spread + z) with its per-bucket online quantile (W=250, scores
 only of rows with an own last spread). Blend weights are the main-run 2023 weights (no test data).
 
@@ -21,12 +22,14 @@ import argparse
 import json
 import time
 
+import lightgbm as lgb
 import numpy as np
 import polars as pl
 
 import common as C
 import metrics as M
 from combo import conformal_layer
+from gbdt import FEATS, features_from
 from l2 import L2Params, run_filter
 from l2_eval import fallback_matrix, prepare
 
@@ -57,7 +60,8 @@ def targets(p: pl.DataFrame) -> pl.DataFrame:
 
 
 def _agg():
-    return [pl.len().alias("n"), pl.col("c").mean().alias("cov90"), pl.col("cb").mean().alias("cov90_B1"), pl.col("ae").mean().alias("mae"),
+    return [pl.len().alias("n"), pl.col("c").mean().alias("cov90"), pl.col("cb").mean().alias("cov90_B1"),
+            pl.col("c95").mean().alias("cov95"), pl.col("cb95").mean().alias("cov95_B1"), pl.col("ae").mean().alias("mae"),
             pl.col("aeb").mean().alias("mae_B1"), pl.col("wk").mean().alias("wk"), pl.col("wkb").mean().alias("wk_B1")]
 
 
@@ -71,13 +75,13 @@ def run_c2(p: pl.DataFrame, own_par, pool_par) -> pl.DataFrame:
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--log", action="store_true")
-    ap.add_argument("--model", default="C3", choices=["C2", "C3"]); ap.add_argument("--lag", type=int, default=0)
+    ap.add_argument("--model", default="C3", choices=["C2", "C3", "C5"]); ap.add_argument("--lag", type=int, default=0)
     a = ap.parse_args()
     M_ = a.model
     t0 = time.time()
     own_par = L2Params(**json.load(open(C.OUT / "L2own_params.json")))
     pool_par = L2Params(**json.load(open(C.OUT / "L2slope_params.json")))
-    weights = json.load(open(C.OUT / f"{M_}_weights.json"))
+    weights = json.load(open(C.OUT / f"{'C3' if M_ == 'C5' else M_}_weights.json"))
     p = prepare(a.lag)
     tg = targets(p)
     print("targets", tg.height, tg.group_by("tfold").len().sort("tfold").to_dict(as_series=False))
@@ -99,8 +103,23 @@ def main():
     f = f.with_columns(pl.when(pl.col("s_own").is_null()).then(0.0).otherwise(w).alias("w")).with_columns(
         (pl.col("zref") + pl.col("w") * pl.col("s_own").fill_null(0) + (1 - pl.col("w")) * pl.col("s_pool")).alias("mu"),
         (pl.col("w") * pl.col("v_own").sqrt().fill_null(0) + (1 - pl.col("w")) * pl.col("v_pool").sqrt()).alias("sigma"))
-    f, mu, sig, q90, q95 = conformal_layer(f, "bucket_risk", 500, 0.01, 0.01, 10 if M_ == "C3" else 0)
+    ref = None
+    if M_ == "C5":
+        # C3 on the same masked data, for the paired comparison
+        c3, mu3, sig3, q3, q3b = conformal_layer(f, "bucket_risk", 500, 0.01, 0.01, 10)
+        ref = c3.select("isin", "date").with_columns(pl.Series("lo3", mu3 - q3 * sig3), pl.Series("hi3", mu3 + q3 * sig3))
+        r = f.select("isin", "date", "day", "bucket", "y", "zref", "mu", "w",
+                     mu_own=pl.col("zref") + pl.col("s_own"), sig_own=pl.col("v_own").sqrt(),
+                     mu_pool=pl.col("zref") + pl.col("s_pool"), sig_pool=pl.col("v_pool").sqrt())
+        ft = features_from(r, pm.filter(~pl.col("hidden")).select("isin", "date", "gap"))
+        corr = lgb.Booster(model_file=str(C.OUT / "C4_model.txt")).predict(ft.select(FEATS).to_numpy())
+        ft = ft.select("isin", "date", pl.when(pl.col("date") > C.BURN_IN_END).then(pl.Series(corr)).otherwise(0.0).alias("corr"))
+        f = f.join(ft, on=["isin", "date"]).with_columns(pl.col("mu") + pl.col("corr"))
+    mode = "bucket_risk4" if M_ == "C5" else "bucket_risk"
+    f, mu, sig, q90, q95 = conformal_layer(f, mode, 500, 0.01, 0.01, 0 if M_ == "C2" else 10)
     f = f.with_columns(pl.Series("mu", mu), pl.Series("sigma", sig), pl.Series("q90", q90), pl.Series("q95", q95))
+    if ref is not None:
+        f = f.join(ref, on=["isin", "date"])
     # B1 on the masked data: last visible own usable spread (strictly before t) + z; per-bucket online quantile
     lastv = pm.filter(pl.col("use")).select("isin", pl.col("day").alias("vd"), pl.col("spread_bp").alias("s_last"))
     f = f.sort("day").join_asof(lastv.sort("vd"), left_on="day", right_on="vd", by="isin", strategy="backward",
@@ -116,6 +135,12 @@ def main():
     sb = M.score(x["y"], x["mub"], x["mub"] - x["bq90"], x["mub"] + x["bq90"], x["mub"] - x["bq95"], x["mub"] + x["bq95"])
     _, pv = M.block_bootstrap_pvalue(M.per_row_loss(x["y"], x["lo90"], x["hi90"]),
                                      M.per_row_loss(x["y"], x["mub"] - x["bq90"], x["mub"] + x["bq90"]), x["day"].to_numpy())
+    p3 = w3 = None
+    if ref is not None:
+        l3 = M.per_row_loss(x["y"], x["lo3"], x["hi3"])
+        w3 = float(np.mean(l3))
+        _, p3 = M.block_bootstrap_pvalue(M.per_row_loss(x["y"], x["lo90"], x["hi90"]), l3, x["day"].to_numpy())
+        print(f"C3 masked (same targets) winkler90 {w3:.3f}; p({M_} < C3) = {p3:.4f}")
     print("masked n", x.height, "median mask gap", x["g"].median())
     print(f"{M_} masked", {k: round(v, 3) if isinstance(v, float) else v for k, v in sc.as_dict().items()})
     print("B1 masked", {k: round(v, 3) if isinstance(v, float) else v for k, v in sb.as_dict().items()}, "p(model better)", pv)
@@ -124,6 +149,8 @@ def main():
     x = x.with_columns(pl.Series("wk", lm), pl.Series("wkb", lb),
                        ((pl.col("y") >= pl.col("lo90")) & (pl.col("y") <= pl.col("hi90"))).alias("c"),
                        ((pl.col("y") >= pl.col("mub") - pl.col("bq90")) & (pl.col("y") <= pl.col("mub") + pl.col("bq90"))).alias("cb"),
+                       ((pl.col("y") >= pl.col("lo95")) & (pl.col("y") <= pl.col("hi95"))).alias("c95"),
+                       ((pl.col("y") >= pl.col("mub") - pl.col("bq95")) & (pl.col("y") <= pl.col("mub") + pl.col("bq95"))).alias("cb95"),
                        (pl.col("y") - pl.col("mu")).abs().alias("ae"), (pl.col("y") - pl.col("mub")).abs().alias("aeb"))
     tab = pl.concat([x.group_by("bucket").agg(*_agg()),
                      x.with_columns(pl.lit("ALL").alias("bucket")).group_by("bucket").agg(*_agg())]).sort("bucket")
@@ -135,9 +162,14 @@ def main():
           "from the conformal scores and from B1. Bucket = liquidity bucket of the target *after* masking. Filters, regime multiplier,",
           "conformal quantiles (and B1's carry + quantiles) are all recomputed on the masked data. Winkler90 lower = better.", "",
           f"n = {x.height}, median mask gap {x['g'].median()} trading days; p({M_} Winkler90 < B1) = {pv:.4f} (paired block bootstrap over days).", "",
-          "| bucket | n | cov90 " + M_ + " | cov90 B1 | MAE " + M_ + " | MAE B1 | Winkler90 " + M_ + " | Winkler90 B1 |", "|---|---|---|---|---|---|---|---|"]
+          "| bucket | n | cov90 " + M_ + " | cov90 B1 | cov95 " + M_ + " | cov95 B1 | MAE " + M_ + " | MAE B1 | Winkler90 " + M_ + " | Winkler90 B1 |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
     for r in tab.iter_rows(named=True):
-        md.append(f"| {r['bucket']} | {r['n']} | {r['cov90']:.3f} | {r['cov90_B1']:.3f} | {r['mae']:.1f} | {r['mae_B1']:.1f} | {r['wk']:.1f} | {r['wk_B1']:.1f} |")
+        md.append(f"| {r['bucket']} | {r['n']} | {r['cov90']:.3f} | {r['cov90_B1']:.3f} | {r['cov95']:.3f} | {r['cov95_B1']:.3f} | "
+                  f"{r['mae']:.1f} | {r['mae_B1']:.1f} | {r['wk']:.1f} | {r['wk_B1']:.1f} |")
+    if p3 is not None:
+        md += ["", f"Same targets, C3 recomputed on the same masked data: Winkler90 {w3:.1f} vs {M_} {sc.winkler90:.1f}; "
+               f"p({M_} Winkler90 < C3) = {p3:.4f} (paired block bootstrap)."]
     (C.Path(__file__).resolve().parent.parent / "eval" / f"masking_{M_}.md").write_text("\n".join(md) + "\n")
     if a.log:
         import datetime as dt
@@ -145,7 +177,7 @@ def main():
         row = ",".join(str(v) for v in [dt.datetime.now().astimezone().isoformat(timespec="seconds"), *C.run_id(), C.git_commit(), f"{M_}_masked_lag{a.lag}",
                        f"{o['rmse_bp']:.3f}", f"{o['mae_bp']:.3f}", f"{o['cov90']:.4f}", f"{o['cov95']:.4f}", f"{o['width90_bp']:.3f}", f"{o['winkler90']:.3f}",
                        f"{o['crps']:.3f}", "", f"{time.time()-t0:.1f}",
-                       f"ROBUSTNESS gap-matched masking (1 target/ISIN; n={o['n']}; median g={x['g'].median()}); B1 masked winkler90 {sb.winkler90:.1f} cov90 {sb.cov90:.3f}; p(model<B1)={pv:.4f}"])
+                       f"ROBUSTNESS gap-matched masking (1 target/ISIN; n={o['n']}; median g={x['g'].median()}); B1 masked winkler90 {sb.winkler90:.1f} cov90 {sb.cov90:.3f}; p(model<B1)={pv:.4f}" + (f"; C3 same targets winkler90 {w3:.1f} p(model<C3)={p3:.4f}" if p3 is not None else "")])
         C.log_result(row)
 
 
