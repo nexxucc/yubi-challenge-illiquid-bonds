@@ -5,25 +5,9 @@ Problem 2 of the Yubi Engineering Campus Challenge: "Illiquid Asset Valuation & 
 
 ## How to run
 
-Two equivalent ways to run the same engine on `data/sample/` (or your own data with the same layout). Both write `out/predictions.csv`.
+One command builds the engine from source and prices the sample data in `data/sample/` (or your own data with the same layout). It writes `out/predictions.csv`.
 
-Why two: building from source pulls a 323 MB Rust toolchain image and compiles (85.1 s cold on a good connection; 527 s on a slow link, where pulling the 323 MB image took 461.5 s and compiling about 29 s, so Option B is bound by download speed). The prebuilt binary is a static baseline x86-64 build that runs as-is in a 9 MB distroless image (19.9 s cold on a good connection, median of 3) and is byte-for-byte reproducible from this source.
-
-### Option A: prebuilt binary
-
-```sh
-make run-prebuilt                      # or DATA=/path/to/data make run-prebuilt
-# equivalent:
-docker build -f Dockerfile.prebuilt -t illiquid-pricer:prebuilt .
-mkdir -p out
-docker run --rm --network=none --user "$(id -u):$(id -g)" \
-  -v "$PWD/out:/out" illiquid-pricer:prebuilt
-# own data: add  -v /path/to/data:/data:ro
-```
-
-Verify the binary matches the source: `sha256sum -c dist/SHA256SUMS`. It was produced by `make dist` (the Option B image with the toolchain pinned in `rust-toolchain.toml` and the Dockerfile digest, `--locked --offline`, then copied out of the image); rebuilding with `make dist` gives the same sha256.
-
-### Option B: build from source
+### Build from source and run
 
 ```sh
 make run                               # or DATA=/path/to/data make run
@@ -35,7 +19,25 @@ docker run --rm --network=none --user "$(id -u):$(id -g)" \
 # own data: add  -v /path/to/data:/data:ro
 ```
 
+From an empty Docker cache this took 85.1 s on a good connection (`docs/PERFORMANCE.md`). Most of the time is the download of the 323 MB pinned Rust toolchain image: on a slow link one cold build took 527 s, of which the image pull took 461.5 s and compiling about 29 s. On a slow connection, use the prebuilt binary below.
+
 Without Docker: `cargo run --release --locked -- run --in data/sample --out out [--requests requests.csv]`.
+
+### Alternative: prebuilt binary
+
+The same engine, committed as a static baseline x86-64 binary (`dist/engine`) and run as-is in a 9 MB distroless image, so nothing is compiled and the toolchain image is not downloaded (19.9 s from an empty Docker cache, median of 3).
+
+```sh
+make run-prebuilt                      # or DATA=/path/to/data make run-prebuilt
+# equivalent:
+docker build --platform linux/amd64 -f Dockerfile.prebuilt -t illiquid-pricer:prebuilt .
+mkdir -p out
+docker run --platform linux/amd64 --rm --network=none --user "$(id -u):$(id -g)" \
+  -v "$PWD/out:/out" illiquid-pricer:prebuilt
+# own data: add  -v /path/to/data:/data:ro
+```
+
+Verify the binary matches the source: `sha256sum -c dist/SHA256SUMS`. It was produced by `make dist` (the from-source image above, with the toolchain pinned in `rust-toolchain.toml` and the Dockerfile digest, `--locked --offline`, then copied out of the image); rebuilding with `make dist` gives the same sha256, and `make verify-dist` checks it.
 
 ### Expected output
 
@@ -93,7 +95,7 @@ flowchart LR
     predict --> out[("out/predictions.csv")]
 ```
 
-Both run options in "How to run" build this same engine: Option A ships it as `dist/engine` (reproducible, checked by `make verify-dist`), Option B compiles it in the pinned Rust image. Each runs with `--network=none` and the data mounted read-only.
+Both ways in "How to run" run this same engine: `make run` compiles it in the pinned Rust image, `make run-prebuilt` ships it as `dist/engine` (reproducible, checked by `make verify-dist`). Each runs with `--network=none` and the data mounted read-only.
 
 ## Data flow
 
