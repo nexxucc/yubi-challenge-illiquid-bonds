@@ -15,6 +15,7 @@ import common as C
 
 EVAL = Path(__file__).resolve().parent.parent / "eval"
 TOL = 0.01
+FOLDS = ["F1", "F2", "F3", "F4", "F5", "F6"]
 
 
 def wilson(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
@@ -30,7 +31,7 @@ def cells(t: pl.DataFrame, by: list[str]) -> pl.DataFrame:
 
 def verdict(k: int, n: int, nominal: float) -> str:
     p = k / n
-    if abs(p - nominal) <= TOL:
+    if abs(p - nominal) <= TOL + 1e-12:  # exact boundary (e.g. 8900/10000 vs .90) passes despite float rounding
         return "ok"
     lo, hi = wilson(k, n)
     return "ok*" if lo <= nominal <= hi else ("UNDER" if p < nominal else "over")
@@ -79,7 +80,8 @@ def main():
     fb = cells(t, ["bucket", "fold"])
     out += ["## coverage 90 by bucket x fold", "", "| bucket | F1 | F2 | F3 | F4 | F5 | F6 |", "|---" * 7 + "|"]
     for (b,), gb in fb.group_by("bucket", maintain_order=True):
-        out.append(f"| {b} | " + " | ".join(f"{x:.3f}" for x in gb.sort("fold")["c90"]) + " |")
+        by = dict(zip(gb["fold"], gb["c90"]))
+        out.append(f"| {b} | " + " | ".join(f"{by[f]:.3f}" if f in by else "" for f in FOLDS) + " |")
     (EVAL / f"coverage_{a.model}.md").write_text("\n".join(out) + "\n")
     print("\n".join(out[-30:]))
     n_under = stats["90"][1].count("UNDER") + stats["95"][1].count("UNDER")

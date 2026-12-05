@@ -86,7 +86,7 @@ pub struct Q {
     pub q: [f64; 2],
     /// True when a static artifact quantile had to be used (§3 step 4).
     pub unbounded: bool,
-    /// ACI quantiles; `None` while the group window is still below `MIN_N` (warm-up).
+    /// ACI quantiles before the monotone raise; `None` while the group window is still below `MIN_N` (warm-up).
     adaptive: [Option<f64>; 2],
 }
 
@@ -151,7 +151,10 @@ impl Group {
             return;
         }
         for i in 0..2 {
-            if let Some(qq) = q.adaptive[i] {
+            // Past warm-up only. The reference is the quantile as shipped, so q95 raised to
+            // q90 also counts as covering what it covers.
+            if q.adaptive[i].is_some() {
+                let qq = q.q[i];
                 let err = todays.iter().filter(|&&s| s > qq).count() as f64 / todays.len() as f64;
                 self.alpha[i] += GAMMA * (ALPHAS[i] - err);
             }
@@ -231,6 +234,27 @@ mod tests {
                 alpha[day - 1]
             );
         }
+    }
+
+    #[test]
+    fn alpha_follows_the_shipped_quantile_when_q95_is_raised() {
+        let mut g = Group::default();
+        let pooled = Scores::default();
+        let mut buf = Vec::new();
+        for i in 0..1000 {
+            g.scores.push(0, f64::from(i));
+        }
+        for (day, score) in [(1, 950.0), (2, 950.0), (3, 950.0), (4, 950.0), (5, 952.0)] {
+            let q = g.quantiles(&pooled, day, [1.0, 1.0], &mut buf);
+            g.adapt(&q, &[score]);
+            g.scores.push(day, score);
+        }
+        let q = g.quantiles(&pooled, 6, [1.0, 1.0], &mut buf);
+        assert_eq!(q.adaptive, [Some(956.0), Some(953.0)]);
+        assert_eq!(q.q, [956.0, 956.0]);
+        let before = g.alpha[1];
+        g.adapt(&q, &[954.0]); // above the unraised q95, inside the shipped one
+        assert!((g.alpha[1] - before - GAMMA * ALPHAS[1]).abs() < 1e-15);
     }
 
     #[test]

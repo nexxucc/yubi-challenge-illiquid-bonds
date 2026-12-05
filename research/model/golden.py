@@ -73,7 +73,7 @@ def golden_c4(tier: pl.DataFrame) -> None:
     print("c4 rows", g.height, "trees", len(m["tree_info"]), "max |dump - lightgbm|", err)
 
 
-SPEC_VERSION = "1.8"
+SPEC_VERSION = "1.9"
 
 
 def main():

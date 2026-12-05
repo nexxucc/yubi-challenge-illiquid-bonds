@@ -1,4 +1,4 @@
-//! Frozen model C3 (model_spec v1.8, model C4): own-bond filter + pooled issuer filter, stacked by
+//! Frozen model C3 (model_spec v1.9, model C4): own-bond filter + pooled issuer filter, stacked by
 //! liquidity bucket, regime-scaled sigma, then conformal intervals. One pass over trading days: for each day, predict from state built on
 //! earlier days only, then absorb that day's rows. No-lookahead holds by construction.
 

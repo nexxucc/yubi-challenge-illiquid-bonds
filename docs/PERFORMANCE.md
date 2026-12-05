@@ -64,9 +64,9 @@ To price other data, add `-v /path/to/data:/data:ro` to `docker run` (or `DATA=/
 `dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,008,416 bytes), built by `make dist`:
 `docker build --platform linux/amd64 --no-cache` with `Dockerfile` (rustc 1.100.1, pinned image
 digest, `cargo build --release --locked --offline`, `-C target-feature=+crt-static`, no
-`target-cpu`), engine sources at `aaf0645`, then copied out of the image.
+`target-cpu`), engine sources at `3dca79b`, then copied out of the image.
 
-sha256: `ac9663f86e78767c13512ac3649f1fae19b790f9d2cfffa23edf4b9eee334e29` (`dist/SHA256SUMS`).
+sha256: `21b086fd3104852899b5e1ab311617e4e887550a059126665a52dc506bc5175e` (`dist/SHA256SUMS`).
 
 `make verify-dist` checks `dist/engine` against that hash, then rebuilds from the checked-out source
 and compares. Two clean builds on one machine matched. Run `make dist` again after any change to the engine sources.

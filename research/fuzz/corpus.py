@@ -227,6 +227,9 @@ def cases() -> list[Case]:
 
 
 def build(case: Case, src: Path, dst: Path) -> None:
+    src, dst = src.resolve(), dst.resolve()
+    if src == dst or src in dst.parents or dst in src.parents:
+        raise ValueError(f"source {src} and target {dst} overlap")
     shutil.rmtree(dst, ignore_errors=True)
     link_tree(src, dst)
     case.apply(dst)

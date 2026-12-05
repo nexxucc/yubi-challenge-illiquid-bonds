@@ -64,7 +64,7 @@ def conformal_layer(t: pl.DataFrame, mondrian: str, window: int, gamma: float, s
         score = np.abs(y - mu) / sig
     if gamma > 0:
         q90 = aci(day, b, score, window, 0.10 - shift, gamma)
-        q95 = aci(day, b, score, window, 0.05 - shift / 2, gamma)
+        q95 = aci(day, b, score, window, 0.05 - shift / 2, gamma, floor=q90)  # adapts against max(q95, q90)
         # rows whose group window has < 50 scores (ACI q = inf): plain online quantile (group, then pooled)
         q = C.online_conformal(day, b, score, window, alphas=(0.10 - shift, 0.05 - shift / 2))
         q90 = np.where(np.isfinite(q90), q90, q[0.10 - shift]); q95 = np.where(np.isfinite(q95), q95, q[0.05 - shift / 2])

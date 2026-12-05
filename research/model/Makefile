@@ -24,8 +24,8 @@ c3: c1
 
 # C4 = C3 + LightGBM residual corrector frozen on burn-in (no correction on or before 2023-12-31)
 c4: c3
-	$(PY) gbdt.py --base C3 --name C4 --mode frozen --burn-corr none $(LOG)
-	$(PY) coverage.py --model C4 $(LOG)
+	$(PY) gbdt.py --base C3 --name C4 --mode frozen --burn-corr none --lag $(LAG) $(LOG)
+	$(PY) coverage.py --model C4 --lag $(LAG) $(LOG)
 
 # golden files + artifact constants for the engine (written to $$GOLDEN)
 golden: c4

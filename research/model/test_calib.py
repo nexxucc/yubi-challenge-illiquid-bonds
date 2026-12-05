@@ -21,6 +21,28 @@ def test_alpha_goes_through_zero_and_back():
         assert abs(tr[(0, d)] - a) < 1e-12, (d, tr[(0, d)], a)
 
 
+def test_q95_adapts_against_shipped_max():
+    # engine twin: window 0..999; days 1-4 score 950, day 5 952, day 6 954
+    day = np.array([0] * 1000 + [1, 2, 3, 4, 5, 6])
+    score = np.array([float(i) for i in range(1000)] + [950.0] * 4 + [952.0, 954.0])
+    group = np.zeros(day.size, dtype=np.int64)
+    t95, raw = {}, {}
+    q90 = aci(day, group, score, 500, 0.09, 0.01)
+    q95 = aci(day, group, score, 500, 0.045, 0.01, trace=t95, floor=q90)
+    q95_raw = aci(day, group, score, 500, 0.045, 0.01, trace=raw)
+    assert (q90[-1], q95_raw[-1], q95[-1]) == (956.0, 953.0, 956.0)
+    # 954 is inside the shipped 956: alpha95 moves up (covered), unlike against the unraised 953
+    assert t95[(0, 6)] > t95[(0, 5)] and raw[(0, 6)] < raw[(0, 5)]
+
+
+def test_coverage_verdict_boundary():
+    from coverage import verdict
+    assert verdict(8900, 10000, 0.90) == "ok" and verdict(9100, 10000, 0.90) == "ok"
+    assert verdict(8000, 10000, 0.90) == "UNDER" and verdict(9900, 10000, 0.90) == "over"
+
+
 if __name__ == "__main__":
     test_alpha_goes_through_zero_and_back()
+    test_q95_adapts_against_shipped_max()
+    test_coverage_verdict_boundary()
     print("test_calib ok")

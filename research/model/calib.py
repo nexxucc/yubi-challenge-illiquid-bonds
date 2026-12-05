@@ -22,9 +22,10 @@ import common as C
 import metrics as M
 
 
-def aci(day, group, score, window, alpha, gamma, min_n=50, trace=None):
+def aci(day, group, score, window, alpha, gamma, min_n=50, trace=None, floor=None):
     """ACI on top of an online windowed quantile. Returns per-row quantile at the adapted level.
-    trace (optional dict) receives alpha after each (group, day) step."""
+    floor (optional per-row array): shipped q = max(adaptive q, floor), e.g. q95 >= q90; alpha adapts against
+    the shipped q. trace (optional dict) receives alpha after each (group, day) step."""
     q = np.full(day.size, np.inf)
     for g in np.unique(group):
         gi = np.flatnonzero(group == g)
@@ -43,9 +44,10 @@ def aci(day, group, score, window, alpha, gamma, min_n=50, trace=None):
                 qq = float(np.partition(sl, kk - 1)[kk - 1])
             else:
                 qq = np.inf  # insufficient history: caller falls back (group window, then pooled)
-            q[sel] = qq
+            qs = np.maximum(qq, floor[sel]) if floor is not None else np.full(sel.size, qq)
+            q[sel] = qs
             if sl.size >= min_n:  # feedback against the quantile actually returned
-                err = float(np.mean(score[sel] > qq))
+                err = float(np.mean(score[sel] > qs))
                 a_t = a_t + gamma * (alpha - err)
             if trace is not None:
                 trace[(g, int(u))] = a_t

@@ -172,7 +172,11 @@ def check_output(text: bytes, requests: bytes | None, ref: tuple | None) -> list
             fail("I5", f"line {n} sigma={x['sigma_bp']} price={x['clean_price']} days={days}")
         if ref and v["isin"] in ref[0]:
             coupon, freq, maturity, issue = ref[0][v["isin"]]
-            settle = dt.date.fromisoformat(v["valuation_date"])
+            try:
+                settle = dt.date.fromisoformat(v["valuation_date"])
+            except ValueError:
+                fail("I3", f"line {n} invalid valuation_date {v['valuation_date']!r}")
+                continue
             price = price_from_yield(settle, maturity, coupon, freq, x["ytm_pct"], issue)[0]
             if abs(price - x["clean_price"]) > 1e-6:
                 fail("I6", f"line {n} price {x['clean_price']} vs repriced {price}")
@@ -222,7 +226,10 @@ def check_case(case: corpus.Case, engine: Path, sample: Path, work: Path, base: 
             if case.same and base is not None and text != base:
                 diff = sum(a != b for a, b in zip(text.split(b"\n"), base.split(b"\n")))
                 fails.append(f"I10 output differs from the clean run ({diff} lines)")
-            if run_engine(engine, data, out, req_path)[2] != text:
+            again, _, repeat = run_engine(engine, data, out, req_path)[:3]
+            if again != 0 or repeat is None:
+                fails.append(f"I8 repeat run failed (exit {again})")
+            elif repeat != text:
                 fails.append("I8 two runs differ")
     if case.counter and case.counter not in err:
         fails.append(f"I10 stderr lacks counter {case.counter!r}")
@@ -237,7 +244,7 @@ def check_no_lookahead(engine: Path, sample: Path, work: Path, std_requests: byt
     req.write_bytes(b"valuation_date,isin\n" + b"\n".join(rows) + b"\n")
     data = work / "data" / "i9"
     corpus.build(corpus.Case("i9", lambda r: None), sample, data)
-    full = run_engine(engine, data, work / "out" / "i9_full", req)[2]
+    full_code, _, full = run_engine(engine, data, work / "out" / "i9_full", req)[:3]
     day = CUT.replace("-", "")
     for p in corpus.files(data, corpus.TRADES):
         if re.search(r"\d{8}", p.name)[0] >= day:
@@ -245,10 +252,10 @@ def check_no_lookahead(engine: Path, sample: Path, work: Path, std_requests: byt
     for p in corpus.files(data, corpus.CCIL):
         if re.search(r"\d{4}-\d\d-\d\d", p.name)[0] > CUT:
             p.unlink()
-    cut = run_engine(engine, data, work / "out" / "i9_cut", req)[2]
+    cut_code, _, cut = run_engine(engine, data, work / "out" / "i9_cut", req)[:3]
     shutil.rmtree(data, ignore_errors=True)
-    if full is None or cut is None:
-        return ["I9 run failed"]
+    if full_code != 0 or cut_code != 0 or full is None or cut is None:
+        return [f"I9 run failed (exit {full_code}, {cut_code})"]
     return [] if full == cut else ["I9 rows change when later data is removed"]
 
 
