@@ -1,6 +1,6 @@
 # Data schema — v1.1, 2026-12-05 (review fixes: tax_free token, burn-in tier, odd first coupon, masking)
 
-All numbers measured on the real files. Reproduce: `cd ~/wt/data/research/data && uv run python recon.py && uv run python build.py && uv run python test_data.py` (~20 s).
+All numbers measured on the real files. Reproduce: `cd research/data && uv run python recon.py && uv run python build.py && uv run python test_data.py` (~20 s).
 Code: `research/data/`. Parquet (not committed): `research/data/out/{panel,static,curve}.parquet`.
 
 ## 1. Raw inputs (`data/raw/`, read-only, untrusted). No CRLF, no quoted fields.
