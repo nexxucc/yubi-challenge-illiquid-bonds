@@ -40,4 +40,9 @@ fit:
 	$(PY) l2_eval.py --lag $(LAG) --fit --slope --name L2slope
 	L2_POOL=isin $(PY) l2_eval.py --lag $(LAG) --fit --name L2own
 
-.PHONY: test baselines c1 c3 c4 golden masking fit
+# calibration report for the shipped model: docs/CALIBRATION.md + docs/figures/*.png
+MODEL ?= C4
+calibration: c4 masking
+	$(PY) ../eval/calibration.py --model $(MODEL) --lag $(LAG)
+
+.PHONY: test baselines c1 c3 c4 golden masking fit calibration

@@ -46,7 +46,7 @@ Every entry states the flaw, the technical diagnosis, the fix and the guard that
 - **Flaw:** once the ACI level α_t fell to ≤ 0 (infinite quantile), the update step was skipped forever, so ACI silently stopped adapting.
 - **Diagnosis:** the same conceptual bug was written independently in Python and Rust; matching golden files cannot catch a bug both sides share.
 - **Fix (Model, Engine):** Gibbs–Candès rule: an infinite interval counts as covered (err = 0) and α_t keeps updating (spec v1.4); golden files regenerated.
-- **Guard:** golden parity on the regenerated files. No dedicated unit test drives α_t ≤ 0 yet.
+- **Guard:** golden parity on the regenerated files, plus twin unit tests in Python (`test_calib.py`) and Rust (`conformal.rs`) that drive α_t through the window edge and check the same α trace. In spec v1.8 the level is clamped to the window, so the feedback is computed against the quantile actually shipped.
 
 ## 7. Stale constant in the golden-file generator (DRAFT)
 - **Flaw:** the golden-file generator copied the fallback median spread from an old parameter file (72.85205 bp) instead of the value the reference recomputes from the cleaned panel (72.84247 bp after data v1.1).
