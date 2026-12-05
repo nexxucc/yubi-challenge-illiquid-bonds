@@ -7,7 +7,7 @@ Problem 2 of the Yubi Engineering Campus Challenge: "Illiquid Asset Valuation & 
 
 Two equivalent ways to run the same engine on `data/sample/` (or your own data with the same layout). Both write `out/predictions.csv`.
 
-Why two: building from source pulls a 323 MB Rust toolchain image and compiles (69.4 s cold on a good connection; 527 s on a slow link, where pulling the 323 MB image took 461.5 s and compiling about 29 s, so Option B is bound by download speed). The prebuilt binary is a static baseline x86-64 build that runs as-is in a 9 MB distroless image (23.4 s cold on a good connection, median of 3) and is byte-for-byte reproducible from this source.
+Why two: building from source pulls a 323 MB Rust toolchain image and compiles (85.1 s cold on a good connection; 527 s on a slow link, where pulling the 323 MB image took 461.5 s and compiling about 29 s, so Option B is bound by download speed). The prebuilt binary is a static baseline x86-64 build that runs as-is in a 9 MB distroless image (19.9 s cold on a good connection, median of 3) and is byte-for-byte reproducible from this source.
 
 ### Option A: prebuilt binary
 
