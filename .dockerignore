@@ -1,0 +1,12 @@
+# Allow-list: everything is excluded unless named here.
+*
+!Cargo.toml
+!Cargo.lock
+!.cargo
+!vendor
+!src
+!benches
+!build.rs
+!artifacts
+!data/sample
+!dist/engine

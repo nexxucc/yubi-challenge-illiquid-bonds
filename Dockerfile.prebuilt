@@ -1,0 +1,8 @@
+# Option A: package the committed static x86-64 binary (no compile). `make verify-dist` rebuilds it
+# from source and checks dist/SHA256SUMS.
+FROM gcr.io/distroless/cc-debian12@sha256:e5d81ddde149641e2a9ba55be4545bc125c67de07508b03ba4c22e6eb0ded5aa
+COPY dist/engine /engine
+COPY data/sample /data
+WORKDIR /
+ENTRYPOINT ["/engine"]
+CMD ["run", "--in", "/data", "--out", "/out"]
