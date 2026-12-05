@@ -55,17 +55,73 @@ Optional `--requests` CSV: `valuation_date,isin`. Without it the engine values e
 
 `out/predictions.csv`, one row per request: point price, yield and spread, model σ, 90%/95% intervals for spread and price, status (`OK`, `COLD_START`, `NEAR_MATURITY`, `MATURED`, `OUT_OF_SCOPE`, `UNBOUNDED`), days since the bond last traded, liquidity bucket and market-implied credit tier. Full contract: `docs/contracts/output_schema.md`.
 
-## Execution flow
+## Architecture
 
-```
-raw CSV/JSON ──► io (skip-and-count bad rows) ──► panel: scope filter, clean price ↔ yield (ACT/365, annual-effective), spread over CCIL zero
-            ──► spread model: two Kalman filters per day (own bond level; issuer level + tenor slope), blended by liquidity bucket
-            ──► residual corrector: gradient-boosted trees fitted on the 2022–23 burn-in, then frozen
-            ──► calibration: conformal intervals per group (liquidity bucket × credit tier; the two riskiest tiers separate), adaptive conformal inference (ACI) and a volatility-regime multiplier
-            ──► spread interval ──► price interval (monotone map) ──► predictions.csv
+An offline research pipeline (Python) cleans the data, selects the model and fits it on the 2022–23 burn-in. Its fitted parameters are frozen into the repository and compiled into the engine (Rust, zero dependencies), which values bonds at run time. A parity test ties the two halves together: the engine matches the Python reference on 104,469 rows, and `make train` regenerates the frozen artifacts byte for byte.
+
+```mermaid
+flowchart LR
+    raw[("data/raw<br/>NSE trades, NSE bond reports,<br/>CCIL zero curves")]
+
+    subgraph research["Research pipeline: Python, offline"]
+        build["research/data<br/>clean ISIN-day panel"]
+        models["research/model<br/>spread filters, residual corrector,<br/>calibration"]
+        evalr["research/eval<br/>walk-forward metrics,<br/>model selection"]
+        build --> models --> evalr
+    end
+
+    subgraph frozen["Frozen artifacts"]
+        art["src/artifacts<br/>fitted parameters,<br/>tree ensemble"]
+        golden["tests/golden<br/>reference outputs"]
+    end
+
+    subgraph engine["Engine: Rust, src/"]
+        direction TB
+        io["io.rs, csv.rs, json.rs<br/>loaders: skip and count bad input"]
+        panel["panel.rs, schedule.rs<br/>scope, price ↔ yield, spread"]
+        model["model.rs<br/>kalman.rs, tiers.rs, gbdt.rs, conformal.rs"]
+        predict["predict.rs<br/>statuses, intervals, CSV"]
+        io --> panel --> model --> predict
+    end
+
+    raw --> build
+    models --> art
+    models --> golden
+    art -- "compiled in" --> model
+    golden -. "parity test" .- model
+    raw --> io
+    predict --> out[("out/predictions.csv")]
 ```
 
-Information set: a value for day t uses trades dated before t and the CCIL curve of day t (end-of-day valuation). Never the smoother.
+Both run options in "How to run" build this same engine: Option A ships it as `dist/engine` (reproducible, checked by `make verify-dist`), Option B compiles it in the pinned Rust image. Each runs with `--network=none` and the data mounted read-only.
+
+## Data flow
+
+```mermaid
+flowchart TB
+    req[/"--requests CSV (optional)<br/>valuation_date, isin"/]
+    trades[("NSE daily trades")]
+    reports[("NSE month-end bond reports")]
+    curves[("CCIL zero curves")]
+
+    req -- "latest valuation date<br/>= bond-report cutoff" --> load
+    trades --> load
+    reports --> load
+    curves --> load
+
+    load["Load: parse raw bytes,<br/>skip and count bad rows and files,<br/>ignore reports dated after the cutoff"]
+    load --> panel["Panel: in-scope debentures,<br/>clean price → yield (ACT/365, annual effective),<br/>spread = yield − CCIL zero rate at residual maturity"]
+    panel --> filt["1. Kalman filters: own-bond level,<br/>issuer level with tenor slope;<br/>blended by liquidity bucket"]
+    filt --> corr["2. Residual corrector:<br/>gradient-boosted trees, frozen after the burn-in"]
+    corr --> cal["3. Calibration: conformal intervals per<br/>liquidity × credit-tier group, adaptive level (ACI),<br/>volatility-regime multiplier"]
+    cal --> sp["Spread point and 90% / 95% intervals"]
+    sp --> price["Price and yield intervals<br/>(monotone map through the cash-flow schedule)"]
+    price --> csv[("predictions.csv<br/>one row per request, with status")]
+
+    req -. "requests out of scope, matured,<br/>or with no curve on or before the date" .-> csv
+```
+
+Information set: a value for day t uses trades dated before t and the CCIL curve of day t, or the latest earlier one (end-of-day valuation); never a smoother. Each model stage forecasts a session before it absorbs that session, so no output depends on its own day's trades or later data, and the result is byte-identical for any thread count. Statuses: `OK`, `COLD_START` (no own trade yet; priced from issuer and tier pooling), `NEAR_MATURITY` (≤ 0.25 years), `UNBOUNDED` (static fallback quantile), `MATURED`, `OUT_OF_SCOPE`.
 
 ## Scope
 
