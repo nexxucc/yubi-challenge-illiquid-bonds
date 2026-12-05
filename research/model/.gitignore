@@ -1,0 +1,6 @@
+.venv/
+cache/
+__pycache__/
+out/*
+!out/*_params.json
+!out/*_weights.json
