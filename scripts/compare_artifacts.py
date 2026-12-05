@@ -32,6 +32,8 @@ def load(path):
         return list(csv.reader(fh)) if path.endswith(".csv") else json.load(fh)
 
 
+if len(sys.argv) < 4 or len(sys.argv) % 2:
+    sys.exit("usage: compare_artifacts.py <tolerance> <committed> <regenerated> [<committed> <regenerated> ...]")
 tol = float(sys.argv[1])
 for old, new in zip(sys.argv[2::2], sys.argv[3::2]):
     worst = [0.0]

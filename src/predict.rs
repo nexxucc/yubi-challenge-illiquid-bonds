@@ -7,7 +7,7 @@ use crate::model::{self, Target, Valuation, BUCKETS};
 use crate::panel::{bond_of, isin_out_of_scope, year_fraction, Panel, MIN_TAU_Y};
 use crate::schedule::Flows;
 use std::fmt::Write as _;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const HEADER: &str = "valuation_date,isin,status,clean_price,ytm_pct,spread_bp,sigma_bp,spread_lo90_bp,spread_hi90_bp,spread_lo95_bp,spread_hi95_bp,price_lo90,price_hi90,price_lo95,price_hi95,days_since_trade,liquidity_bucket,credit_tier";
 
@@ -112,8 +112,8 @@ pub fn run(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> String 
     run_timed(d, p, requests, st).0
 }
 
-/// `run`, also returning when rendering started (the first part of the write stage).
-pub fn run_timed(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> (String, Instant) {
+/// `run`, also returning the time spent rendering the CSV (after valuation).
+pub fn run_timed(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> (String, Duration) {
     let mut targets: Vec<Target> = Vec::new();
     let plans: Vec<Plan> = requests
         .iter()
@@ -181,7 +181,7 @@ pub fn run_timed(d: &Data, p: &Panel, requests: &[Request], st: &mut Stats) -> (
         }
         out.push('\n');
     }
-    (out, rendering)
+    (out, rendering.elapsed())
 }
 
 fn empty_row(out: &mut String, status: &str) {

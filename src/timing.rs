@@ -1,6 +1,6 @@
 //! Per-stage wall-clock lines on stderr, `timing: <stage>=<seconds>`, only when `ENGINE_TIMINGS=1`.
-//! Stages: parse, panel, filter (forecasts, corrector included), calibration, write (render and
-//! file output).
+//! Stages: parse, panel, filter (forecasts, corrector included), calibration, render (pricing and
+//! CSV text), write (file output).
 
 use std::time::Instant;
 

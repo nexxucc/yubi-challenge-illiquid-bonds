@@ -30,7 +30,8 @@ def measure(engine, data, work, requests=None, cpus=None, repeat=REPEAT):
     if requests:
         cmd += ["--requests", str(requests)]
     if cpus:
-        cmd = ["taskset", "-c", f"0-{cpus - 1}"] + cmd
+        ids = sorted(os.sched_getaffinity(0))[:cpus]
+        cmd = ["taskset", "-c", ",".join(map(str, ids))] + cmd
     walls, peaks, stages = [], [], {}
     for _ in range(repeat):
         with open(work / "stderr.txt", "wb") as err:
@@ -217,7 +218,11 @@ def replicated(raw, engine, work):
 
 def threads(raw, engine, work):
     print("\n### Threads (CPU affinity), full data set, default requests")
+    allowed = len(os.sched_getaffinity(0))
     for n in (1, 2, 4, 8):
+        if n > allowed:
+            print(f"| {n} | skipped: only {allowed} CPUs permitted |")
+            continue
         m = measure(engine, raw, work, cpus=n)
         stages = " ".join(f"{k}={v:.3f}" for k, v in m["stages"].items())
         print(f"| {n} | {m['wall']:.2f} | {m['rss']:.0f} | {stages or '-'} |", flush=True)
@@ -225,6 +230,9 @@ def threads(raw, engine, work):
 
 def main():
     raw, engine, work = (Path(a).resolve() for a in sys.argv[1:4])
+    # WORK_DIR is written to and emptied: it must not share any part of the tree with RAW_DIR.
+    if raw == work or raw in work.parents or work in raw.parents:
+        sys.exit(f"RAW_DIR ({raw}) and WORK_DIR ({work}) must not contain each other")
     work.mkdir(parents=True, exist_ok=True)
     stages = {"curve": curve, "throughput": throughput, "replicated": replicated, "threads": threads}
     for name in sys.argv[4:] or stages:

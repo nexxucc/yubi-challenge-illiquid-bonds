@@ -61,12 +61,12 @@ To price other data, add `-v /path/to/data:/data:ro` to `docker run` (or `DATA=/
 
 ### The prebuilt binary
 
-`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,056,128 bytes), built by `make dist`:
+`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,056,832 bytes), built by `make dist`:
 `docker build --platform linux/amd64 --no-cache` with `Dockerfile` (rustc 1.100.1, pinned image
 digest, `cargo build --release --locked --offline`, `-C target-feature=+crt-static`, no
-`target-cpu`), engine sources at `c3efb44`, then copied out of the image.
+`target-cpu`), engine sources at `64a612e`, then copied out of the image.
 
-sha256: `0c411685b93481bca5fd28739ec98d6b0db63064f104df611d9a777c259c9994` (`dist/SHA256SUMS`).
+sha256: `35538c111f0454a73a076435028eb74b5db2da0e24615df8c7dc89042b68b106` (`dist/SHA256SUMS`).
 
 `make verify-dist` checks `dist/engine` against that hash, then rebuilds from the checked-out source
 and compares. Two clean builds on one machine matched. Run `make dist` again after any change to the engine sources.
@@ -172,7 +172,8 @@ different values, which changed the blend weights and the corrector.
 ## Scale and throughput (`make bench-scale`)
 
 2026-12-05, about 21:35 IST, `dist/engine` from engine sources `c3efb44`, real data in `data/raw`,
-8 threads, 16 GB. Other workloads were running (load average about 4), so expect some variation.
+8 threads, 16 GB. In the tables below, `write` includes building the output rows; later engines report
+that as a separate `render` stage and `write` is the file output only. Other workloads were running (load average about 4), so expect some variation.
 Times are process wall time; curve and thread rows are medians of 3, peak memory is the largest
 resident set of those runs. Stage times come from the engine (`ENGINE_TIMINGS=1`), in seconds.
 `STAGES="curve threads"` runs a subset; a full run took several minutes.
