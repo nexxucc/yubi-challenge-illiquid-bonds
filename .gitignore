@@ -1,2 +1,9 @@
-data/raw/
-target/
+/target/
+/data/raw
+/out/
+/dist/*
+!/dist/engine
+!/dist/SHA256SUMS
+__pycache__/
+.venv/
+research/data/out/
