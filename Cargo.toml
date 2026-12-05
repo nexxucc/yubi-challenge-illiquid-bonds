@@ -1,0 +1,28 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+publish = false
+description = "Illiquid corporate bond pricer with calibrated uncertainty"
+
+[[bin]]
+name = "engine"
+path = "src/main.rs"
+
+[lib]
+name = "engine"
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+[profile.dev]
+opt-level = 1

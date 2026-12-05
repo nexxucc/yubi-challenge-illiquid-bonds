@@ -1,0 +1,237 @@
+//! Mondrian conformal with adaptive level (ACI) and a pooled volatility-regime multiplier.
+//! model_spec §3 (fallback order) and §6 (C3). Port of `research/model/combo.py` and `calib.aci`.
+
+use crate::panel::median;
+
+pub const WINDOW: u32 = 500;
+pub const MIN_N: usize = 50;
+pub const GAMMA: f64 = 0.01;
+/// Target miss rates: 1 pp / 0.5 pp above nominal (written as `research/model/combo.py` computes them).
+pub const ALPHAS: [f64; 2] = [0.10 - 0.01, 0.05 - 0.01 / 2.0];
+const REGIME_SHORT: u32 = 10;
+const REGIME_CLIP: (f64, f64) = (0.7, 2.0);
+
+/// Past scores in non-decreasing day order.
+#[derive(Debug, Default, Clone)]
+pub struct Scores {
+    day: Vec<u32>,
+    score: Vec<f64>,
+}
+
+impl Scores {
+    pub fn push(&mut self, day: u32, s: f64) {
+        if s.is_finite() {
+            self.day.push(day);
+            self.score.push(s);
+        }
+    }
+    /// Scores dated in [day − len, day − 1].
+    fn window(&self, day: u32, len: u32) -> &[f64] {
+        let lo = self.day.partition_point(|&d| d < day.saturating_sub(len));
+        let hi = self.day.partition_point(|&d| d < day);
+        &self.score[lo..hi]
+    }
+}
+
+/// §6.1: median raw score of the last 10 days over that of the last 500, clipped.
+pub fn regime(raw: &Scores, day: u32, buf: &mut Vec<f64>) -> f64 {
+    let (short, long) = (raw.window(day, REGIME_SHORT), raw.window(day, WINDOW));
+    if short.len() < MIN_N || long.len() < MIN_N {
+        return 1.0;
+    }
+    let mut med = |w: &[f64]| {
+        buf.clear();
+        buf.extend_from_slice(w);
+        median(buf)
+    };
+    let m = med(short) / med(long);
+    if m.is_nan() {
+        1.0
+    } else {
+        m.clamp(REGIME_CLIP.0, REGIME_CLIP.1)
+    }
+}
+
+/// The ceil((n+1)·level)-th smallest score (at least the 1st); `None` if that exceeds n.
+fn quantile(buf: &mut [f64], level: f64) -> Option<f64> {
+    let n = buf.len();
+    let k = ((n as f64 + 1.0) * level).ceil().max(1.0) as usize;
+    if k > n {
+        return None;
+    }
+    Some(*buf.select_nth_unstable_by(k - 1, f64::total_cmp).1)
+}
+
+/// Plain windowed quantile (§3 steps 2 and 3); `None` below `MIN_N` scores.
+fn plain(w: &[f64], i: usize, buf: &mut Vec<f64>) -> Option<f64> {
+    if w.len() < MIN_N {
+        return None;
+    }
+    buf.clear();
+    buf.extend_from_slice(w);
+    quantile(buf, 1.0 - ALPHAS[i])
+}
+
+/// Quantiles for one group on one day.
+#[derive(Debug, Clone, Copy)]
+pub struct Q {
+    /// [q90, q95] with q95 ≥ q90.
+    pub q: [f64; 2],
+    /// True when a static artifact quantile had to be used (§3 step 4).
+    pub unbounded: bool,
+    /// Finite ACI quantiles, needed to update the adaptive levels.
+    adaptive: [Option<f64>; 2],
+    /// The group window was large enough for ACI to run (past warm-up).
+    active: bool,
+}
+
+fn finish(
+    chosen: [Option<f64>; 2],
+    fixed: [f64; 2],
+    adaptive: [Option<f64>; 2],
+    active: bool,
+) -> Q {
+    let q90 = chosen[0].unwrap_or(fixed[0]);
+    let q95 = chosen[1].unwrap_or(fixed[1]);
+    Q {
+        q: [q90, q95.max(q90)],
+        unbounded: chosen.iter().any(Option::is_none),
+        adaptive,
+        active,
+    }
+}
+
+/// Pooled-window quantiles, else static: used for NEAR_MATURITY rows.
+pub fn pooled_only(pooled: &Scores, day: u32, fixed: [f64; 2], buf: &mut Vec<f64>) -> Q {
+    let w = pooled.window(day, WINDOW);
+    let chosen = [plain(w, 0, buf), plain(w, 1, buf)];
+    finish(chosen, fixed, [None; 2], false)
+}
+
+/// Adaptive miss-rate levels of one Mondrian group.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub scores: Scores,
+    alpha: [f64; 2],
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Group {
+            scores: Scores::default(),
+            alpha: ALPHAS,
+        }
+    }
+}
+
+impl Group {
+    /// Quantiles for `day`, from scores dated before `day` only. `fixed` is the static fallback.
+    pub fn quantiles(&self, pooled: &Scores, day: u32, fixed: [f64; 2], buf: &mut Vec<f64>) -> Q {
+        let w = self.scores.window(day, WINDOW);
+        let mut adaptive = [None; 2];
+        let mut chosen = [None; 2];
+        for i in 0..2 {
+            let level = (1.0 - self.alpha[i]).clamp(0.0, 1.0);
+            if w.len() >= MIN_N && level < 1.0 {
+                buf.clear();
+                buf.extend_from_slice(w);
+                adaptive[i] = quantile(buf, level);
+            }
+            chosen[i] = adaptive[i].or_else(|| {
+                if w.len() >= MIN_N {
+                    plain(w, i, buf)
+                } else {
+                    plain(pooled.window(day, WINDOW), i, buf)
+                }
+            });
+        }
+        finish(chosen, fixed, adaptive, w.len() >= MIN_N)
+    }
+
+    /// ACI step after the day's outcomes are known. An infinite ACI quantile covers everything
+    /// (err = 0) and still moves alpha back; otherwise alpha would freeze once it reaches 0.
+    pub fn adapt(&mut self, q: &Q, todays: &[f64]) {
+        if todays.is_empty() || !q.active {
+            return;
+        }
+        for i in 0..2 {
+            let err = q.adaptive[i].map_or(0.0, |qq| {
+                todays.iter().filter(|&&s| s > qq).count() as f64 / todays.len() as f64
+            });
+            self.alpha[i] += GAMMA * (ALPHAS[i] - err);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finite_sample_quantile_window_and_static_fallback() {
+        let mut g = Group::default();
+        let mut pooled = Scores::default();
+        let mut buf = Vec::new();
+        let fixed = [7.0, 9.0];
+        let q = g.quantiles(&pooled, 10, fixed, &mut buf);
+        assert!(q.unbounded);
+        assert_eq!(q.q, fixed);
+        for i in 1..=99 {
+            g.scores.push(5, f64::from(i));
+            pooled.push(5, f64::from(i));
+        }
+        let q = g.quantiles(&pooled, 10, fixed, &mut buf);
+        assert_eq!(q.q, [91.0, 96.0]);
+        assert!(!q.unbounded);
+        // A thin group falls back to the pooled window without being UNBOUNDED.
+        let thin = Group::default().quantiles(&pooled, 10, fixed, &mut buf);
+        assert!(!thin.unbounded);
+        assert_eq!(thin.q, [91.0, 96.0]);
+        // Same-day scores are not visible, and old ones fall out of the window.
+        assert!(g.quantiles(&pooled, 5, fixed, &mut buf).unbounded);
+        assert!(
+            g.quantiles(&pooled, 5 + WINDOW + 1, fixed, &mut buf)
+                .unbounded
+        );
+        g.adapt(&q, &[1000.0]);
+        assert!(g.quantiles(&pooled, 10, fixed, &mut buf).q[0] >= 91.0);
+    }
+
+    #[test]
+    fn alpha_does_not_freeze_at_zero() {
+        let mut g = Group::default();
+        let pooled = Scores::default();
+        let mut buf = Vec::new();
+        for i in 0..100 {
+            g.scores.push(1, f64::from(i));
+        }
+        // Misses push alpha down until the ACI quantile is infinite (k > n).
+        let mut q = g.quantiles(&pooled, 2, [1.0, 1.0], &mut buf);
+        for _ in 0..50 {
+            if q.adaptive[0].is_none() {
+                break;
+            }
+            g.adapt(&q, &[1e9]);
+            q = g.quantiles(&pooled, 2, [1.0, 1.0], &mut buf);
+        }
+        assert!(q.active && q.adaptive[0].is_none());
+        // An infinite quantile counts as a cover and moves alpha back up.
+        let before = g.alpha[0];
+        g.adapt(&q, &[1e9]);
+        assert!(g.alpha[0] > before);
+    }
+
+    #[test]
+    fn regime_needs_data_and_is_clipped() {
+        let mut raw = Scores::default();
+        let mut buf = Vec::new();
+        assert_eq!(regime(&raw, 100, &mut buf), 1.0);
+        for _ in 0..200 {
+            raw.push(1, 1.0);
+        }
+        for _ in 0..60 {
+            raw.push(95, 10.0);
+        }
+        assert_eq!(regime(&raw, 100, &mut buf), 2.0);
+    }
+}
