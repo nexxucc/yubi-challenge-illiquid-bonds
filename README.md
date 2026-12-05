@@ -91,5 +91,7 @@ No public source of credit ratings was available, so the "credit tier" is market
 
 ## Checks
 
+The full public data set is in `data/raw` (see `data/raw/README.md`); it enables the parity test in `make check`, `make eval DATA=data/raw` on the full history and `make train`.
+
 `make check`: fmt, clippy `-D warnings`, unit + invariant tests, Rust↔Python parity, Python data tests.
 `make eval`: walk-forward metrics. `make docker-cold`: timed cold build + run, 3 times.
