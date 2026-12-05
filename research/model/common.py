@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "eval"))
 import metrics as M  # noqa: E402
 
-A1_OUT = Path(os.environ.get("A1_OUT", Path.home() / "wt/data/research/data/out"))
+PANEL_DIR = Path(os.environ.get("PANEL_DIR", Path(__file__).resolve().parents[1] / "data" / "out"))
 OUT = HERE / "out"
 
 BURN_IN_END = dt.date(2023, 12, 31)
@@ -36,7 +36,7 @@ Z90, Z95 = 1.6448536269514722, 1.959963984540054
 def load_panel() -> pl.DataFrame:
     """Usable rows. credit_tier = shipped burn-in tier map only after BURN_IN_END; rows dated <= BURN_IN_END
     get tier 0 (model_spec v1.3 §4.3, user decision: no burn-in-derived constant before it exists)."""
-    p = pl.read_parquet(A1_OUT / "panel.parquet")
+    p = pl.read_parquet(PANEL_DIR / "panel.parquet")
     if os.environ.get("TIER", "online") == "online":  # model_spec v1.5 §4.0: tiers ranked at run time from data < t
         p = p.with_columns(online_tier(p).cast(p.schema["credit_tier"]).alias("credit_tier"))
     else:  # TIER=map: research comparison only (burn-in map after BURN_IN_END, tier 0 before; spec v1.3/v1.4)
@@ -49,7 +49,7 @@ def online_tier(p: pl.DataFrame, window: int = 250, min_n: int = 10) -> pl.Serie
     """Market-implied tier from input data only: for day t, issuers ranked by median spread of their usable
     non-tax-free rows with day_idx in [t - window, t - 1] (n >= min_n), tier = rank*5//N + 1; else 0.
     Same rule as data_schema §6 but on a trailing window, so no shipped map. Cached per window and panel file."""
-    st = (A1_OUT / "panel.parquet").stat()
+    st = (PANEL_DIR / "panel.parquet").stat()
     cache = Path(__file__).resolve().parent / "cache" / f"online_tier_{window}_{min_n}_{st.st_size}_{int(st.st_mtime)}.parquet"
     if cache.exists():
         t = pl.read_parquet(cache)
@@ -76,7 +76,7 @@ def online_tier(p: pl.DataFrame, window: int = 250, min_n: int = 10) -> pl.Serie
 
 
 def load_curve() -> pl.DataFrame:
-    return pl.read_parquet(A1_OUT / "curve.parquet").sort(["date", "tenor_y"])
+    return pl.read_parquet(PANEL_DIR / "curve.parquet").sort(["date", "tenor_y"])
 
 
 def zero_at(curve: pl.DataFrame, dates: np.ndarray, tau: np.ndarray, lag: int) -> np.ndarray:

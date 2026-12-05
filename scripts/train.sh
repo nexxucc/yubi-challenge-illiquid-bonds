@@ -17,7 +17,7 @@ mkdir -p "$work/data" "$work/golden"
 ln -s "$(realpath data/raw)" "$work/data/raw"
 # golden.py fills these two sections of c3_params.json, so it only needs them to exist.
 echo '{"fallback": {}, "conformal": {}}' >"$work/golden/c3_params.json"
-export A1_OUT="$work/research/data/out" GOLDEN="$work/golden"
+export PANEL_DIR="$work/research/data/out" GOLDEN="$work/golden"
 unset TIER L2_POOL RESULT_CMD
 start=$SECONDS
 step() { # label log command...

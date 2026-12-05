@@ -1,4 +1,4 @@
-# Research pipeline. Needs the research/data panel at $A1_OUT (default ~/wt/data/research/data/out).
+# Research pipeline. Needs the research/data panel at $PANEL_DIR (default research/data/out; build it with `cd research/data && uv run python build.py` or scripts/train.sh).
 PY = uv run --offline python
 LAG ?= 0
 # make <target> LOG=--log appends result rows via $$RESULT_CMD (see common.log_result)

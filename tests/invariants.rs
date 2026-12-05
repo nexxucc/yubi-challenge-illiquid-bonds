@@ -353,3 +353,112 @@ fn output_bytes_do_not_depend_on_thread_count() {
         assert!(run(threads) == one, "{threads} threads");
     }
 }
+
+/// Run the binary on `root`; returns the predictions and stderr.
+fn run_binary(root: &Path, out: &str, requests: Option<&str>) -> (String, String) {
+    let out = root.join(out);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_engine"));
+    cmd.arg("run").arg("--in").arg(root).arg("--out").arg(&out);
+    if let Some(r) = requests {
+        let file = root.join("requests.csv");
+        std::fs::write(&file, r).unwrap();
+        cmd.arg("--requests").arg(file);
+    }
+    let o = cmd.output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(o.status.success(), "{err}");
+    let csv = std::fs::read_to_string(out.join("predictions.csv")).unwrap();
+    (csv, err)
+}
+
+/// A bond report dated `date` that changes the first bond's terms and adds an ISIN.
+fn later_report(root: &Path, date: &str) {
+    let mut r = String::from("title\n\n\n\n\nSectype,Issue Name,Issue Desc,Issuer,Face Value,Issue Date,Maturity Date,Coupon Frequency,Day Count Convention,ISIN\n");
+    for isin in [BONDS[0].0, "INE004A07AF0"] {
+        writeln!(
+            r,
+            "DB,12.00%,x,NEWCO,100.00,01-Jan-2020,15-Jun-2035,Half Yearly,ACTUALby365,{isin}"
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        root.join(format!("nse_bond_report/Corporate_bond_report_{date}.csv")),
+        r,
+    )
+    .unwrap();
+}
+
+/// I9 for bond terms: a report dated after the valuation date changes nothing.
+#[test]
+fn later_bond_reports_leave_rows_unchanged() {
+    let root = fixture("inv_pit", 80, 80, "");
+    let all = days(80);
+    let mut reqs = String::from("valuation_date,isin\n");
+    for k in [40usize, 25] {
+        for isin in BONDS.map(|b| b.0).into_iter().chain(["INE004A07AF0"]) {
+            writeln!(reqs, "{},{isin}", date::format(all[k])).unwrap();
+        }
+    }
+    let t = date::format(all[40]);
+    let (asked, err) = run_binary(&root, "asked", Some(&reqs));
+    assert!(!err.contains("after valuation date"), "{err}");
+    let (default, _) = run_binary(&root, "default", None);
+
+    // After t but before the last trading date: hidden from the requests, seen by the default run.
+    later_report(&root, &date::format(all[41]));
+    let (again, err) = run_binary(&root, "asked2", Some(&reqs));
+    assert!(again == asked, "a report after {t} changed rows");
+    assert!(
+        err.contains("bond report: after valuation date, ignored: 1"),
+        "{err}"
+    );
+    assert!(run_binary(&root, "seen", None).0 != default);
+
+    // After the last trading date: hidden from the default run too.
+    std::fs::remove_file(root.join(format!(
+        "nse_bond_report/Corporate_bond_report_{}.csv",
+        date::format(all[41])
+    )))
+    .unwrap();
+    later_report(&root, "2025-01-31");
+    let (again, err) = run_binary(&root, "default2", None);
+    assert!(again == default);
+    assert!(err.contains("ignored: 1"), "{err}");
+
+    // A report dated t itself is known at t.
+    later_report(&root, &t);
+    assert!(run_binary(&root, "same_day", Some(&reqs)).0 != asked);
+
+    // Every report postdates the valuation date: rows are present and out of scope.
+    let early = format!("valuation_date,isin\n{},{}\n", "2023-06-01", BONDS[0].0);
+    let (out, err) = run_binary(&root, "early", Some(&early));
+    assert_eq!(rows(&out)[0]["status"], "OUT_OF_SCOPE");
+    assert!(err.contains("ignored: 3"), "{err}");
+}
+
+/// A report kept for the valuation date that yields no bonds is a broken input, even when
+/// another report postdates the valuation date.
+#[test]
+fn unusable_report_is_an_error_beside_a_later_one() {
+    let root = fixture("inv_bad_report", 40, 40, "");
+    for e in std::fs::read_dir(root.join("nse_bond_report")).unwrap() {
+        std::fs::remove_file(e.unwrap().path()).unwrap();
+    }
+    std::fs::write(
+        root.join("nse_bond_report/Corporate_bond_report_2023-12-29.csv"),
+        "no header here\n",
+    )
+    .unwrap();
+    later_report(&root, "2030-01-31");
+    let o = Command::new(env!("CARGO_BIN_EXE_engine"))
+        .arg("run")
+        .arg("--in")
+        .arg(&root)
+        .arg("--out")
+        .arg(root.join("out"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("ignored: 1"), "{err}");
+}

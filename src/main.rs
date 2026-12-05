@@ -1,21 +1,26 @@
 use engine::cli::{self, Command};
-use engine::io::{self, Data, Stats};
+use engine::io::{self, AsOf, Data, Stats};
 use engine::{eval, panel, predict, timing};
 use std::path::Path;
 use std::process::ExitCode;
 
-fn load(input: &Path) -> Result<(Data, panel::Panel), String> {
+fn load(input: &Path, as_of: AsOf) -> Result<(Data, panel::Panel), String> {
     if !input.is_dir() {
         return Err(format!("input dir {} not found", input.display()));
     }
     let clock = std::time::Instant::now();
-    let data = io::load(input);
+    let data = io::load_as_of(input, as_of);
     timing::lap("parse", clock);
     report(&data.stats);
     if data.trades.is_empty() {
         eprintln!("warning: no trades found under {}", input.display());
     }
-    if data.trades.is_empty() || data.curves.is_empty() || data.statics.is_empty() {
+    // Reports that exist but all postdate the valuation date are not a broken input: every row is
+    // then out of scope. A report kept for the valuation date that yields no bonds still is.
+    let kept = data.stats.get(io::REPORTS_READ) + data.stats.get(io::REPORTS_UNREADABLE);
+    let all_later = kept == 0 && data.stats.get(io::REPORTS_AFTER) > 0;
+    let no_statics = data.statics.is_empty() && !all_later;
+    if data.trades.is_empty() || data.curves.is_empty() || no_statics {
         return Err("input needs nse_cbm_trades/, nse_bond_report/ and ccil_zero_rates/ with readable files".into());
     }
     let clock = std::time::Instant::now();
@@ -45,7 +50,7 @@ fn execute(cmd: Command) -> Result<(), String> {
         Command::Help => println!("{}", cli::USAGE),
         Command::Version => println!("engine {}", env!("CARGO_PKG_VERSION")),
         Command::Eval { input } => {
-            let (data, p) = load(&input)?;
+            let (data, p) = load(&input, AsOf::All)?;
             let s = eval::run(&data, &p);
             println!("n,rmse_bp,mae_bp,cov90,cov95,winkler90_bp");
             println!(
@@ -63,16 +68,27 @@ fn execute(cmd: Command) -> Result<(), String> {
             if model.is_some() {
                 eprintln!("note: parameters are compiled in; --model is ignored");
             }
-            let (data, p) = load(&input)?;
             let mut st = Stats::default();
-            let reqs = match requests {
+            // Requests are read first: their latest date limits which bond reports are used.
+            let given = match requests {
                 Some(path) => {
                     let buf = std::fs::read(&path)
                         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                    predict::parse_requests(&buf, &mut st)?
+                    Some(predict::parse_requests(&buf, &mut st)?)
                 }
-                None => predict::default_requests(&data, &p),
+                None => None,
             };
+            let as_of = match &given {
+                // With no readable date every row is out of scope whatever is loaded.
+                Some(r) => r
+                    .iter()
+                    .filter_map(|r| r.date)
+                    .max()
+                    .map_or(AsOf::All, AsOf::Date),
+                None => AsOf::LastTradeDate,
+            };
+            let (data, p) = load(&input, as_of)?;
+            let reqs = given.unwrap_or_else(|| predict::default_requests(&data, &p));
             let (csv, rendering) = predict::run_timed(&data, &p, &reqs, &mut st);
             report(&st);
             timing::report("render", rendering.as_secs_f64());

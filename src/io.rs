@@ -314,17 +314,21 @@ fn parse_report_rev(buf: &[u8], acc: &mut FxMap<String, RawStatic>, st: &mut Sta
     }
 }
 
+/// The ISO date in a report's file name, if it has a readable one.
+fn report_date(p: &Path) -> Option<Day> {
+    p.file_name()?
+        .to_string_lossy()
+        .strip_prefix("Corporate_bond_report_")
+        .and_then(|n| n.get(..10))
+        .and_then(|n| date::parse(n.as_bytes()))
+}
+
 /// Order reports by the ISO date in the file name (not by path), newest first; equal dates by file
 /// name then path, descending. Names without a readable date count as oldest.
 fn sort_newest_first(files: &mut [PathBuf]) {
     let key = |p: &PathBuf| {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned());
-        let date = name
-            .as_deref()
-            .and_then(|n| n.strip_prefix("Corporate_bond_report_"))
-            .and_then(|n| n.get(..10))
-            .and_then(|n| date::parse(n.as_bytes()));
-        (date, name, p.clone())
+        (report_date(p), name, p.clone())
     };
     files.sort_by_cached_key(|p| std::cmp::Reverse(key(p)));
 }
@@ -332,9 +336,25 @@ fn sort_newest_first(files: &mut [PathBuf]) {
 /// Zero rates above this (percent p.a.) are junk, not market data.
 const MAX_ZERO_PCT: f64 = 100.0;
 
-/// Load all `Corporate_bond_report_*.csv`. Returns statics sorted by ISIN.
-pub fn load_static(dir: &Path, st: &mut Stats) -> Vec<Static> {
+/// Stats key: reports left out because their file-name date is after the valuation date.
+pub const REPORTS_AFTER: &str = "bond report: after valuation date, ignored";
+/// Stats key: reports kept for the valuation date and read.
+pub const REPORTS_READ: &str = "bond report: files";
+/// Stats key: reports kept for the valuation date that could not be read.
+pub const REPORTS_UNREADABLE: &str = "bond report: unreadable file";
+
+/// Load the `Corporate_bond_report_*.csv` files whose file-name date is not after `until` (all of
+/// them if `None`). Returns statics sorted by ISIN.
+pub fn load_static(dir: &Path, until: Option<Day>, st: &mut Stats) -> Vec<Static> {
     let mut files = find_files(dir, "Corporate_bond_report_", ".csv");
+    if let Some(until) = until {
+        let found = files.len();
+        // Dropped before any parsing, so a later report cannot influence anything.
+        files.retain(|p| report_date(p).map_or(true, |d| d <= until));
+        if files.len() < found {
+            st.add(REPORTS_AFTER, found - files.len());
+        }
+    }
     sort_newest_first(&mut files);
     let mut newest: FxMap<String, RawStatic> = FxMap::default();
     if let Some(Ok(b)) = files.first().map(std::fs::read) {
@@ -351,10 +371,10 @@ pub fn load_static(dir: &Path, st: &mut Stats) -> Vec<Static> {
         for p in g.iter() {
             match std::fs::read(p) {
                 Ok(b) => {
-                    s.add("bond report: files", 1);
+                    s.add(REPORTS_READ, 1);
                     parse_report_rev(&b, &mut acc, &mut s);
                 }
-                Err(_) => s.add("bond report: unreadable file", 1),
+                Err(_) => s.add(REPORTS_UNREADABLE, 1),
             }
         }
         (acc, s)
@@ -535,21 +555,39 @@ impl Data {
     }
 }
 
-/// Load a data root laid out like `data/raw` (nse_cbm_trades/, nse_bond_report/, ccil_zero_rates/).
+/// The latest valuation date of a run: bond terms come only from reports dated up to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsOf {
+    /// No limit (evaluation over the whole history).
+    All,
+    Date(Day),
+    /// The last trading date in the data (the default valuation date).
+    LastTradeDate,
+}
+
+/// Load a data root laid out like `data/raw` (nse_cbm_trades/, nse_bond_report/, ccil_zero_rates/),
+/// using every bond report.
 pub fn load(root: &Path) -> Data {
+    load_as_of(root, AsOf::All)
+}
+
+/// `load`, with bond terms limited to the reports known at `as_of`.
+pub fn load_as_of(root: &Path, as_of: AsOf) -> Data {
     let (mut st, mut st2, mut st3) = (Stats::default(), Stats::default(), Stats::default());
     let mut isins = Interner::default();
-    let (trades, statics, curves) = std::thread::scope(|s| {
-        let hs = s.spawn(|| load_static(&root.join("nse_bond_report"), &mut st2));
+    // Trades first: the default valuation date, which limits the reports, comes from them.
+    let (trades, curves) = std::thread::scope(|s| {
         let hc = s.spawn(|| load_curves(&root.join("ccil_zero_rates"), &mut st3));
         let t = load_trades(&root.join("nse_cbm_trades"), &mut isins, &mut st);
         // Workers only fail by panicking, which aborts the process (panic = "abort").
-        (
-            t,
-            hs.join().unwrap_or_default(),
-            hc.join().unwrap_or_default(),
-        )
+        (t, hc.join().unwrap_or_default())
     });
+    let until = match as_of {
+        AsOf::All => None,
+        AsOf::Date(d) => Some(d),
+        AsOf::LastTradeDate => trades.date.iter().copied().max(),
+    };
+    let statics = load_static(&root.join("nse_bond_report"), until, &mut st2);
     for (k, v) in st2.counts.into_iter().chain(st3.counts) {
         st.add(k, v);
     }
