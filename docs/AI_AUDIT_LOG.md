@@ -54,8 +54,8 @@ Every entry states the flaw, the technical diagnosis, the fix and the guard that
 - **Fix (Model):** the generator writes the recomputed value; parameters and spec updated; golden CSVs unchanged.
 - **Guard:** parity test against golden files.
 
-## 8. Independent AI code review found 26 bugs our own tests passed (APPROVED)
-- **Flaw:** CodeRabbit CLI reviewed every batch before it was squash-merged to main and found 26 issues in AI-written code: 3 Makefile, 6 engine, 8 research model, 7 in the final batch, 1 symlink handling, 1 calibration selection. All were fixed. The strongest:
+## 8. Independent AI code review found 34 bugs our own tests passed (APPROVED)
+- **Flaw:** CodeRabbit CLI reviewed every batch before it was squash-merged to main and found 34 issues in AI-written code: 3 Makefile, 6 engine, 8 research model, 7 in the final batch, 1 symlink handling, 1 calibration selection, and 8 in the final review batch (a worker panic silently dropping results, a 1,000-thread test, benchmark input/work-dir overlap deletion, CPU affinity outside the permitted set, artifact-compare pair check, timer placement (2), thread-cap docs). All were fixed. The strongest:
   - **ACI adapted against intervals never published.** For an infinite quantile the level update recorded err = 0 while the output shipped a finite fallback (`combo.py`, `conformal.rs`); fixed in spec v1.8. Follow-up: q95 was raised to q90 but α adapted against the unraised q95 (`conformal.rs`); fixed in spec v1.9, and the reviewer's repro is now a unit test.
   - **Coupons before the issue date** were priced by the engine.
   - **The fallback segment level never expired.** A dormant segment's months-old median priced new issuers; fixed with a 20-session window (spec v1.6).

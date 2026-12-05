@@ -39,7 +39,7 @@ Without Docker: `cargo run --release --locked -- run --in data/sample --out out 
 
 ### Expected output
 
-`out/predictions.csv` with 517 rows for the sample (one per live in-scope bond on the last sample date), and a stderr summary of skipped input rows. The engine itself runs in about 0.2 s; see `docs/PERFORMANCE.md` for measured build and run times.
+`out/predictions.csv` with 517 rows for the sample (one per live in-scope bond on the last sample date), and a stderr summary of skipped input rows. Measured build and run times, including the full-data run (1.87 s) and throughput, are in `docs/PERFORMANCE.md`.
 
 ## Input layout
 
@@ -60,7 +60,8 @@ Optional `--requests` CSV: `valuation_date,isin`. Without it the engine values e
 ```
 raw CSV/JSON ──► io (skip-and-count bad rows) ──► panel: scope filter, clean price ↔ yield (ACT/365, annual-effective), spread over CCIL zero
             ──► L2: two Kalman filters per day (own bond level; issuer level + tenor slope), blended by liquidity bucket
-            ──► L4: Mondrian conformal per (liquidity × risk group) with adaptive (ACI) level and a volatility-regime multiplier
+            ──► residual corrector: gradient-boosted trees fitted on the 2022–23 burn-in, then frozen
+            ──► L4: Mondrian conformal per (liquidity × risk group; tiers 3 and 4 separate) with adaptive (ACI) level and a volatility-regime multiplier
             ──► spread interval ──► price interval (monotone map) ──► predictions.csv
 ```
 
@@ -68,9 +69,9 @@ Information set: a value for day t uses trades dated before t and the CCIL curve
 
 ## Scope
 
-Only traded corporate debentures (ISIN `INE…`, chars 8–9 `07`/`08`) with a fixed coupon and maturity in NSE's bond report are priced: 3,331 ISINs, 114.5k ISIN-days. Every other requested ISIN still gets a row with status `OUT_OF_SCOPE`. 5,842 traded ISINs are absent from NSE's report (probably BSE-listed); we have no terms for them.
+Only traded corporate debentures (ISIN `INE…`, chars 8–9 `07`/`08`) with a fixed coupon and maturity in NSE's bond report are priced: 3,331 ISINs, 114.5k ISIN-days. Every other requested ISIN still gets a row with status `OUT_OF_SCOPE`. 5,842 traded ISINs are absent from NSE's reports, so their terms are unavailable (presumably BSE-listed; not verified).
 
-No credit ratings exist in any public source we could reach, so the "credit tier" is market-implied (issuer spread rank). It is **not a rating**.
+No public source of credit ratings was available, so the "credit tier" is market-implied (issuer spread rank computed from data before the valuation date). It is **not a rating**.
 
 ## Repository
 
@@ -78,13 +79,15 @@ No credit ratings exist in any public source we could reach, so the "credit tier
 |---|---|
 | `src/`, `tests/` | Rust engine (zero runtime dependencies) and invariant tests |
 | `research/data/` | Python data recon, cleaning, folds (polars) |
-| `research/model/`, `research/eval/` | Python reference model, baselines, walk-forward evaluation |
+| `research/model/`, `research/eval/` | Python reference model, baselines, walk-forward evaluation, model-selection log (`research/eval/SELECTION.md`) |
+| `research/baselines/` | NSE-style valuation waterfall baseline |
+| `research/fuzz/` | adversarial-input fuzz suite for the engine |
 | `docs/contracts/` | output schema, data schema, model spec (golden parity files live with the tests) |
 | `docs/` | method, calibration, performance, development audit log (`docs/AI_AUDIT_LOG.md`, required by the brief) |
 
 ## Retraining
 
-`make train` (needs uv, cargo and the full raw data in `data/raw`; about 460 s) rebuilds the residual corrector and the golden files from the research pipeline. It reproduces the shipped `c4_model.json` and `c5_tail.csv` byte for byte. The Kalman filter parameters (`research/model/out/L2*_params.json`) are frozen: they were fitted on an earlier build of the cleaned panel (before the tax-free and odd-coupon fixes) at curve lag 1. `make -C research/model fit` repeats that procedure on the current panel and writes `*_refit_params.json` next to them without overwriting them. The refit is within 0.6% of the frozen parameters on burn-in CRPS (14.136 vs 14.225 pooled, 14.987 vs 14.973 own-bond). The optimiser is capped at 60 Nelder–Mead steps on a flat objective, so the refit lands near the frozen values but does not match them exactly.
+`make train` (needs uv, cargo and the full raw data in `data/raw`; 462 s measured, `docs/PERFORMANCE.md`) rebuilds the residual corrector and the golden files from the research pipeline. It reproduces the shipped `src/artifacts/c4_model.json` and `tests/golden/c5_tail.csv` byte for byte. The Kalman filter parameters (`research/model/out/L2*_params.json`) are frozen: they were fitted on an earlier build of the cleaned panel (before the tax-free and odd-coupon fixes) at curve lag 1. `make -C research/model fit` repeats that procedure on the current panel and writes `*_refit_params.json` next to them without overwriting them. The optimiser is capped at 60 Nelder–Mead evaluations on a flat objective, so the refit lands near the frozen values but does not match them exactly.
 
 ## Checks
 
