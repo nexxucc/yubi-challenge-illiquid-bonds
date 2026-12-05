@@ -7,7 +7,7 @@ Problem 2 of the Yubi Engineering Campus Challenge: "Illiquid Asset Valuation & 
 
 Two equivalent ways to run the same engine on `data/sample/` (or your own data with the same layout). Both write `out/predictions.csv`.
 
-Why two: building from source pulls a 323 MB Rust toolchain image and compiles (171–407 s cold depending on the link, so it can exceed 180 s on a slow connection). The prebuilt binary is a static baseline x86-64 build that runs as-is in a 9 MB distroless image (47.0 s cold, median of 3, range 31–70 s) and is byte-for-byte reproducible from this source.
+Why two: building from source pulls a 323 MB Rust toolchain image and compiles (69.4 s cold on a good connection; 527 s on a slow link, where pulling the 323 MB image took 461.5 s and compiling about 29 s, so Option B is bound by download speed). The prebuilt binary is a static baseline x86-64 build that runs as-is in a 9 MB distroless image (23.4 s cold on a good connection, median of 3) and is byte-for-byte reproducible from this source.
 
 ### Option A: prebuilt binary
 
@@ -81,6 +81,10 @@ No credit ratings exist in any public source we could reach, so the "credit tier
 | `research/model/`, `research/eval/` | Python reference model, baselines, walk-forward evaluation |
 | `docs/contracts/` | output schema, data schema, model spec (golden parity files live with the tests) |
 | `docs/` | method, calibration, performance, development audit log (`docs/AI_AUDIT_LOG.md`, required by the brief) |
+
+## Retraining
+
+`make train` (needs uv, cargo and the full raw data in `data/raw`; about 460 s) rebuilds the residual corrector and the golden files from the research pipeline. It reproduces the shipped `c4_model.json` and `c5_tail.csv` byte for byte. The Kalman filter parameters (`research/model/out/L2*_params.json`) are frozen: they were fitted on an earlier build of the cleaned panel (before the tax-free and odd-coupon fixes) at curve lag 1. `make -C research/model fit` repeats that procedure on the current panel and writes `*_refit_params.json` next to them without overwriting them. The refit is within 0.6% of the frozen parameters on burn-in CRPS (14.136 vs 14.225 pooled, 14.987 vs 14.973 own-bond). The optimiser is capped at 60 Nelder–Mead steps on a flat objective, so the refit lands near the frozen values but does not match them exactly.
 
 ## Checks
 

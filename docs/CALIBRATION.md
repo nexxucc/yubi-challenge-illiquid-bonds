@@ -102,22 +102,19 @@ n = 3,134); 3 of 36 months below 0.88.
 
 ## 5. Natural vs masked targets
 
-**This section is for C3, not C5:** the masking run covers the filter models only. C5 adds a point
-correction to C3 and splits one of its conformal risk groups; its masked coverage has not been measured.
-
 ![masked](figures/natural_vs_masked.png)
 
 Natural = real trades in that bucket. Masked = liquid trades made artificially illiquid: one trade per ISIN,
 the ISIN's own trades over a gap drawn from real pre-fold gaps are hidden from both filters and from the
-conformal scores (`research/eval/masking_C3.md`). Only 90 % is reported by the masking run;
-masked rows are bucketed by their gap after masking. ALL = buckets g6-20, g21-60, g61+.
+conformal scores (`research/eval/masking_C5.md`).
+Masked rows are bucketed by their gap after masking. ALL = buckets g6-20, g21-60, g61+.
 
-| bucket | n natural | cov90 natural | n masked | cov90 masked |
-|---|---|---|---|---|
-| g6-20 | 11,933 | 0.904 | 836 | 0.943 |
-| g21-60 | 5,043 | 0.887 | 433 | 0.926 |
-| g61+ | 3,191 | 0.922 | 650 | 0.928 |
-| ALL | 20,167 | 0.902 | 1,919 | 0.934 |
+| bucket | n natural | cov90 natural | cov95 natural | n masked | cov90 masked | cov95 masked |
+|---|---|---|---|---|---|---|
+| g6-20 | 11,933 | 0.905 | 0.953 | 836 | 0.958 | 0.983 |
+| g21-60 | 5,043 | 0.884 | 0.944 | 433 | 0.931 | 0.965 |
+| g61+ | 3,191 | 0.924 | 0.963 | 650 | 0.935 | 0.966 |
+| ALL | 20,167 | 0.903 | 0.952 | 1,919 | 0.944 | 0.973 |
 
 ## 6. Interval width by days since trade
 
@@ -139,7 +136,7 @@ masked rows are bucketed by their gap after masking. ALL = buckets g6-20, g21-60
 
 ## Where coverage misses nominal, and why
 
-Numbers quoted here refer to the tables above (model C5, lag0), except item 6, which is the C3 masking run.
+Numbers quoted here refer to the tables above (model C5, lag0).
 
 1. **Overall: on target.** The shipped intervals cover 0.9020 at 90 % and 0.9512 at 95 %, both within ±1 pp and
    with nominal inside the 95 % CI.
@@ -173,13 +170,19 @@ Numbers quoted here refer to the tables above (model C5, lag0), except item 6, w
    exactly: the lowest bin holds 0.76 of its share and the bins above 0.5 slightly more than theirs, so realised
    yields land above the prediction somewhat more often than below. Symmetric intervals do not correct that skew.
 
-6. **Masked targets are over-covered, not under-covered (C3).** Liquid trades made artificially illiquid cover
-   0.934 at 90 % against 0.902 for real trades in the same buckets. The likely reason is that a liquid bond with a
-   hidden gap is calmer than a bond that is really illiquid, while the conformal quantiles are calibrated on the
-   real ones.
+6. **Masked targets are over-covered, not under-covered.** Liquid trades made artificially illiquid cover 0.944
+   at 90 % and 0.973 at 95 %, against 0.903 and 0.952 for real trades in the same buckets, in every bucket. The
+   likely reason is that a liquid bond with a hidden gap is calmer than a bond that is really illiquid, while the
+   conformal quantiles are calibrated on the real ones. So for a normally liquid bond with a temporary gap the
+   intervals are conservative.
 
 7. **Width grows with time since trade.** Median width90 is 42–48 bp for 2–10 sessions and rises to 85 bp
    (61–120), 116 bp (121–250) and 172 bp (251+). The 1-session bucket is wider (67 bp) because of its mix: 41 % of
    its rows are tier 5, against 19 % in g2-5. Within a risk group, width rises from g1 to g2-5 (tier 5: 97 → 170 bp;
    tiers 1–2: 20 → 25 bp).
+
+**Known limitation.** Coverage in 2026H2 (F6) is 0.882 at 90 % and 0.935 at 95 %, below nominal. A grid of 48 ACI,
+window, regime-window and clamp settings was searched on 2023 data; the setting it selected reaches 0.889 at 90 %
+in F6 (shipped: 0.882) but only 0.897 / 0.948 over all test folds, so it was dropped
+(`research/eval/SELECTION.md`).
 

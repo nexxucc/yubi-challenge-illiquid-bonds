@@ -185,23 +185,11 @@ def figure_width(wd: pl.DataFrame):
 def parse_masking(path: Path) -> pl.DataFrame:
     rows = []
     for line in path.read_text().splitlines():
-        m = re.match(r"\|\s*(g[\w+-]+|ALL)\s*\|\s*(\d+)\s*\|\s*([\d.]+)\s*\|", line)
+        m = re.match(r"\|\s*(g[\w+-]+|ALL)\s*\|\s*(\d+)\s*\|\s*([\d.]+)\s*\|\s*[\d.]+\s*\|\s*([\d.]+)\s*\|", line)
         if m:
-            rows.append({"bucket": m.group(1), "n_masked": int(m.group(2)), "masked": float(m.group(3))})
+            rows.append({"bucket": m.group(1), "n_masked": int(m.group(2)), "masked": float(m.group(3)),
+                         "masked95": float(m.group(4))})
     return pl.DataFrame(rows)
-
-
-def nm_natural(a, mmodel: str, nm: pl.DataFrame) -> pl.DataFrame:
-    """Natural cov90 must come from the same model as the masked run: recompute it from that model's predictions
-    when the report model has no masking run of its own."""
-    if mmodel == a.model:
-        return nm
-    r = pl.read_parquet(C.OUT / f"pred_{mmodel}_lag{a.lag}.parquet").filter(pl.col("fold").str.starts_with("F"))
-    r = r.with_columns(c=pl.col("y").is_between(pl.col("lo90"), pl.col("hi90")))
-    r = r.filter(pl.col("bucket").is_in(["g6-20", "g21-60", "g61+"]))
-    nat = pl.concat([r.group_by("bucket").agg(n_natural=pl.len(), natural=pl.col("c").mean()),
-                     r.select(pl.lit("ALL").alias("bucket"), pl.len().alias("n_natural"), pl.col("c").mean().alias("natural"))])
-    return nm.drop("n_natural", "natural").join(nat, on="bucket", maintain_order="left")
 
 
 def pct(x: float) -> str:
@@ -273,19 +261,17 @@ def main():
     figure_time(mon, folds)
 
     # 5 natural vs masked
-    mmodel = a.model if (HERE / f"masking_{a.model}.md").exists() else "C3"  # mask.py runs the filters-only model
-    mpath = HERE / f"masking_{mmodel}.md"
+    mpath = HERE / f"masking_{a.model}.md"
     nm = None
     if mpath.exists():
         mk = parse_masking(mpath)
-        nat = pl.concat([t.group_by("bucket").agg(n_natural=pl.len(), natural=pl.col("in90").mean()),
+        agg = [pl.len().alias("n_natural"), pl.col("in90").mean().alias("natural"), pl.col("in95").mean().alias("natural95")]
+        nat = pl.concat([t.group_by("bucket").agg(*agg),
                          t.filter(pl.col("bucket").is_in(["g6-20", "g21-60", "g61+"])).select(
-                             pl.lit("ALL").alias("bucket"), pl.len().cast(pl.UInt32).alias("n_natural"), pl.col("in90").mean().alias("natural"))])
+                             pl.lit("ALL").alias("bucket"), *agg)])
         nm = (mk.join(nat, on="bucket").with_columns(pl.col("bucket").replace_strict(
             {"g6-20": 0, "g21-60": 1, "g61+": 2, "ALL": 3}, default=9).alias("o")).sort("o"))
-        nat_c = nm_natural(a, mmodel, nm)
-        nm = nat_c
-        figure_masked(nm, mmodel)
+        figure_masked(nm, a.model)
 
     # 6 width by days since trade
     e = pl.when(pl.col("gap").is_null()).then(pl.lit("cold"))
@@ -300,10 +286,10 @@ def main():
         .with_columns(pl.col("gap_bin").replace_strict(order).alias("o")).sort("o"))
     figure_width(wd)
 
-    write_doc(a, mmodel, t, n, n_pit, hist, ghist, rel, ship, verd, gb, folds, mon, nm, wd, tiers, border, g)
+    write_doc(a, t, n, n_pit, hist, ghist, rel, ship, verd, gb, folds, mon, nm, wd, tiers, border, g)
 
 
-def write_doc(a, mmodel, t, n, n_pit, hist, ghist, rel, ship, verd, gb, folds, mon, nm, wd, tiers, border, g):
+def write_doc(a, t, n, n_pit, hist, ghist, rel, ship, verd, gb, folds, mon, nm, wd, tiers, border, g):
     def rl(L):
         return rel.filter(pl.col("level") == L).row(0, named=True)
     under = {lvl: [v for v in verd[lvl] if v[4] == "UNDER"] for lvl in ("90", "95")}
@@ -394,17 +380,15 @@ def write_doc(a, mmodel, t, n, n_pit, hist, ghist, rel, ship, verd, gb, folds, m
            f"n = {worst_m['n']:,}); {int((mon['c90'] < 0.88).sum())} of {mon.height} months below 0.88."]
     md += ["", "## 5. Natural vs masked targets", ""]
     if nm is not None:
-        if mmodel != a.model:
-            md += [f"**This section is for {mmodel}, not {a.model}:** the masking run covers the filter models only. {a.model} adds a point",
-                   f"correction to {mmodel} and splits one of its conformal risk groups; its masked coverage has not been measured.", ""]
         md += ["![masked](figures/natural_vs_masked.png)", "",
                "Natural = real trades in that bucket. Masked = liquid trades made artificially illiquid: one trade per ISIN,",
                "the ISIN's own trades over a gap drawn from real pre-fold gaps are hidden from both filters and from the",
-               f"conformal scores (`research/eval/masking_{mmodel}.md`). Only 90 % is reported by the masking run;",
-               "masked rows are bucketed by their gap after masking. ALL = buckets g6-20, g21-60, g61+.", "",
-               "| bucket | n natural | cov90 natural | n masked | cov90 masked |", "|---|---|---|---|---|"]
+               f"conformal scores (`research/eval/masking_{a.model}.md`).",
+               "Masked rows are bucketed by their gap after masking. ALL = buckets g6-20, g21-60, g61+.", "",
+               "| bucket | n natural | cov90 natural | cov95 natural | n masked | cov90 masked | cov95 masked |", "|---|---|---|---|---|---|---|"]
         for r in nm.iter_rows(named=True):
-            md.append(f"| {r['bucket']} | {r['n_natural']:,} | {pct(r['natural'])} | {r['n_masked']:,} | {pct(r['masked'])} |")
+            md.append(f"| {r['bucket']} | {r['n_natural']:,} | {pct(r['natural'])} | {pct(r['natural95'])} | {r['n_masked']:,} | "
+                      f"{pct(r['masked'])} | {pct(r['masked95'])} |")
     else:
         md.append(f"(`research/eval/masking_{a.model}.md` not found: run `make masking`.)")
     md += ["", "## 6. Interval width by days since trade", "", "![width](figures/width_by_days_since_trade.png)", "",

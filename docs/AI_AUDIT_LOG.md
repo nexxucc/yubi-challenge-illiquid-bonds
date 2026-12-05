@@ -53,3 +53,15 @@ Every entry states the flaw, the technical diagnosis, the fix and the guard that
 - **Diagnosis:** a cached artifact outlived the data change that should have refreshed it. The Rust↔Python parity test flagged 5 mismatched rows.
 - **Fix (Model):** the generator writes the recomputed value; parameters and spec updated; golden CSVs unchanged.
 - **Guard:** parity test against golden files.
+
+## 8. Independent AI code review found 26 bugs our own tests passed (DRAFT)
+- **Flaw:** CodeRabbit CLI reviewed every batch before it was squash-merged to main and found 26 issues in AI-written code: 3 Makefile, 6 engine, 8 research model, 7 in the final batch, 1 symlink handling, 1 calibration selection. All were fixed. The strongest:
+  - **ACI adapted against intervals never published.** For an infinite quantile the level update recorded err = 0 while the output shipped a finite fallback (`combo.py`, `conformal.rs`); fixed in spec v1.8. Follow-up: q95 was raised to q90 but α adapted against the unraised q95 (`conformal.rs`); fixed in spec v1.9, and the reviewer's repro is now a unit test.
+  - **Coupons before the issue date** were priced by the engine.
+  - **The fallback segment level never expired.** A dormant segment's months-old median priced new issuers; fixed with a 20-session window (spec v1.6).
+  - **A quoted ISIN** `"INE001,A07AA1"` was sanitised into a valid ISIN and priced.
+  - **`verify-dist` checked only the rebuild,** not the committed binary that Option A ships.
+  - **The calibration variant picker** (`recal.py`) silently fell back to ineligible variants. The tier 3/4 split had been reported as passing the 2023 coverage rule without checking. It now raises an error, the step-1 floor is explicit and disclosed as set after the fact, and the C5 output is unchanged.
+- **Diagnosis:** these passed our tests and the Rust↔Python parity because both implementations shared the same assumption. A reviewer with no shared context caught them.
+- **Fix:** each finding fixed on its branch, with specs bumped where the model changed (v1.6, v1.8, v1.9).
+- **Guard:** CodeRabbit review before every merge to main, plus the added unit tests (ACI twin tests, review repros, no-qualifying-variant test, ISIN validation, fuzz suite).
