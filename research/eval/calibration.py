@@ -210,7 +210,7 @@ def pct(x: float) -> str:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="C4"); ap.add_argument("--lag", type=int, default=0)
+    ap.add_argument("--model", default="C5"); ap.add_argument("--lag", type=int, default=0)
     a = ap.parse_args()
     FIG.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(20261205)
@@ -395,8 +395,8 @@ def write_doc(a, mmodel, t, n, n_pit, hist, ghist, rel, ship, verd, gb, folds, m
     md += ["", "## 5. Natural vs masked targets", ""]
     if nm is not None:
         if mmodel != a.model:
-            md += [f"**This section is for {mmodel}, not {a.model}:** the masking run covers the filter models only. {a.model} is {mmodel}",
-                   "plus a point correction under the same conformal layer; its masked coverage has not been measured.", ""]
+            md += [f"**This section is for {mmodel}, not {a.model}:** the masking run covers the filter models only. {a.model} adds a point",
+                   f"correction to {mmodel} and splits one of its conformal risk groups; its masked coverage has not been measured.", ""]
         md += ["![masked](figures/natural_vs_masked.png)", "",
                "Natural = real trades in that bucket. Masked = liquid trades made artificially illiquid: one trade per ISIN,",
                "the ISIN's own trades over a gap drawn from real pre-fold gaps are hidden from both filters and from the",

@@ -1,5 +1,12 @@
-# Model spec — v1.8 FROZEN 2026-12-05 (model C4 = C3 + §9 residual corrector)
+# Model spec — v2.0 FROZEN 2026-12-05 (model C5 = C4 with conformal groups R3/R4)
 
+v2.0: shipped model **C5** = C4 (§9 corrector, same trees) with §6.2 risk group R34 split into R3 and R4
+(result `C5_lag0`: winkler90 132.79 vs C4 133.20, paired block bootstrap p = .0005; cov90 .902, cov95 .951;
+bucket x tier cells failing ±1 pp and the Wilson interval: 90 % 5 → 2, 95 % 4 → 1; tier-4 under-coverage fixed).
+Chosen on 2023 (tier-4 coverage .866 → .904, winkler90 148.56 → 148.36). Params `c5_params.json`
+(`conformal.mondrian` = `bucket_risk4`), static quantiles `c5_q_static.json`, golden `c5_full.csv`/`c5_tail.csv`
+(same columns as §9.4). Tried and dropped (not shipped): ACI gamma/window and regime window/clamp grid.
+v1.9: §6.2 the 95 % ACI adapts against the shipped max(q95, q90); golden unchanged.
 v1.8: §6.2 ACI quantile clamped to the window (feedback = shipped q) and §6.1 0/0 guard; golden unchanged.
 v1.7: model **C4** = C3 (§1–§8, unchanged) + residual corrector §9 (result `C4_lag0`: winkler90 133.20,
 MAE 15.11, CRPS 12.67, cov90 .902, cov95 .952 vs C3 136.07/15.66/12.99; paired block bootstrap p < .001 on all three).
@@ -32,7 +39,7 @@ For row (t, group g) the quantile is the first finite one of:
 1. ACI quantile of g (§6);
 2. plain windowed quantile of g: scores of g dated in [t − W, t − 1], k = ⌈(n+1)(1−α0)⌉-th smallest, needs n ≥ 50 and k ≤ n;
 3. same over the pooled window (all groups);
-4. **static** quantile of g from `c3_q_static.json` (`group[g]`), else its `pooled` value (v1.3: burn-in
+4. **static** quantile of g from `c3_q_static.json` (C5: `c5_q_static.json`, which has R3/R4 groups) (`group[g]`), else its `pooled` value (v1.3: burn-in
    rows are all R0/TF, so R12/R34/R5 groups have no static entry and use `pooled`).
 (v1.8: step 1 is finite whenever g's window has n ≥ 50, so step 2 can no longer apply; the order is
 unchanged and still correct to implement.)
@@ -108,6 +115,8 @@ score below uses the final σ. Medians use raw scores e⁰ (not rescaled ones).
 ### 6.2 Groups and ACI
 Conformal group g = liq|risk. liq: g1, g2-5, g6-20, g21+ (= g21-60 or g61+), cold (= cold or
 cold_issuer). risk (tier = tier_at at the row's date, §4.0): TF if tax_free; else R12 (tier 1–2), R34 (tier 3–4), R5 (tier 5), R0 (tier 0).
+**v2.0 (model C5, shipped): R34 is split into R3 (tier 3) and R4 (tier 4)**; everything else unchanged. C3/C4
+golden keep R34.
 Score of a score row r: e_r = |y_r − ŷ_r| / (σ_r·m_t). Per group g, per target level separately:
 nominal 90 % uses α0 = 0.09, nominal 95 % uses α0 = 0.045 (target 1 pp / 0.5 pp above nominal,
 chosen on 2023 so that 2023 coverage ≥ nominal). α_g starts at α0. Days with rows of g ascending; for day d:
@@ -121,7 +130,8 @@ finite §3 fallback instead, so feedback and shipped interval disagreed; v1.8 re
 update, which froze α_g ≤ 0. On the reference data the clamp never binds: all golden values are unchanged.)
 If q = ∞ (only n < 50, insufficient history): fallback = §3 with α0 (windowed quantile of g over the same
 500 days, then pooled over all groups); if still ∞, UNBOUNDED.
-q95 := max(q95, q90). Interval ŷ ± q·σ (yield bp); spread interval = same minus z·100.
+q95 := max(q95, q90) (v1.9: applied inside the ACI step, before err: the 95 % level's err and update use the
+shipped max(q95, q90), never the unraised adaptive q95; same for the §3 fallback path). Interval ŷ ± q·σ (yield bp); spread interval = same minus z·100.
 Request rows (no trade on t) use the current α_g and window of their group for day t; they never
 update α (only real score rows do). `liquidity_bucket` output = the §5 bucket (not the group).
 
@@ -188,7 +198,7 @@ the base score; shrinkage is already folded into leaf values). Internal node: fe
 all nodes are numerical with decision_type `<=`. If v is NaN and missing_type ≠ "NaN": v := 0. If v is NaN
 (missing_type "NaN"): go left iff default_left. Else go left iff v ≤ threshold (f64). Leaf: `leaf_value`.
 Python reference: `research/model/golden.py:tree_value` (matches LightGBM predict to 1e-13 on all 76,697 test rows).
-### 9.4 Golden
+### 9.4 Golden (C4; C5 files have identical columns and the same corr, only group/q/intervals differ)
 `c4_full.csv` (104,469 rows) / `c4_tail.csv` (≥ 2026-11-01): date, isin, bucket, group, credit_tier, way_bp,
 zref_bp, mu_c3, sigma_c3 (final C3 values), the 19 features (empty = NaN; filled for every row incl. ≤ burn_end,
 where c is still 0), corr (= c), mu (= ŷ'), sigma (final σ·m_t), q90, q95, lo90, hi90, lo95, hi95.

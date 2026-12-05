@@ -20,7 +20,7 @@ A CLI with a CSV contract (`docs/contracts/output_schema.md`): one row per reque
 
 ## 4. System Architecture & Technical Approach
 - **Spread state-space model.** Two scalar Kalman filters: each bond's own spread level, and an issuer level plus tenor slope pooled across its bonds. Predictive variance grows with time since the last trade: the source of the confidence. Blend weights per liquidity bucket are fit on 2023.
-- **Residual corrector (C4).** A gradient-boosted tree ensemble, fit on burn-in and frozen, shifts the point forecast using features dated before t.
+- **Residual corrector (C4).** A gradient-boosted tree ensemble, fit on burn-in and frozen, corrects the point forecast. C5 splits calibration groups for tiers 3/4.
 - **Calibration.** Normalized conformal scores |y−μ|/σ, Mondrian groups (liquidity × market-implied risk group), adaptive conformal inference (ACI) for drift, and a pooled volatility-regime multiplier. Coverage is **approximate under drift**, not guaranteed; we report it per group.
 - **Credit tier.** No public ratings exist. Tiers are issuer spread ranks computed at run time from data before t, labelled market-implied.
 - **Engine.** Rust, zero dependencies. Price↔yield ACT/365 annual-effective, verified by repricing. Golden files enforce parity with the Python reference.
@@ -40,16 +40,16 @@ Walk-forward test: 6 half-year expanding folds (2024H1–2026H2), 76.7k out-of-s
 | Model | RMSE bp | MAE bp | cov90 | cov95 | Winkler90 |
 |---|---|---|---|---|---|
 | B1 carry last spread | 39.7 | 17.3 | .886 | .945 | 176.4 |
-| C1 Kalman stack | 34.8 | 15.6 | .891 | .947 | 151.5 |
 | B4 NSE-style waterfall* | | 51.4 | | | 478 |
 | C3 Kalman + conformal | 35.1 | 15.7 | .903 | .951 | 136.1 |
-| **C4 final** (C3 + corrector) | | **15.1** | .902 | .952 | **133.2** |
+| C4 (C3 + corrector) | | 15.1 | .902 | .952 | 133.2 |
+| **C5 final** (C4, tier 3/4 split) | 34.0 | **15.1** | .902 | .951 | **132.8** |
 | C3, masked bonds (n=1,919, median gap 10) | 41.1 | 20.3 | .934 | .972 | 166.1 (B1: 237.6) |
 
 *Our replication with substitutes for quotes and ratings; not NSE's actual marks.
 
-- **Significance:** C4 beats C3 (CRPS 12.67 vs 12.99) and C3 beats B1, block bootstrap p < 0.001.
-- **Coverage weak spots:** 2026H2 cov90 .884; tier-4 cells under-cover (.87–.88) while tier 3 over-covers, because one Mondrian group pools them.
+- **Significance:** C5 beats C4 (p = .0005), C4 beats C3 and C3 beats B1 (block bootstrap, p < 0.001).
+- **Coverage weak spots:** 2026H2 cov90 .882; 2 of 44 liquidity × tier cells under-cover at 90%.
 - **Selection bias:** early design choices saw test folds (`research/eval/SELECTION.md`); later tuning used 2023 only.
 - **Cold build + run:** prebuilt 47.0 s median (31–70 s); from source 171–407 s depending on the link, so it can exceed 180 s on slow links.
 
