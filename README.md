@@ -82,6 +82,7 @@ No public source of credit ratings was available, so the "credit tier" is market
 | `research/model/`, `research/eval/` | Python reference model, baselines, walk-forward evaluation, model-selection log (`research/eval/SELECTION.md`) |
 | `research/baselines/` | NSE-style valuation waterfall baseline |
 | `research/fuzz/` | adversarial-input fuzz suite for the engine |
+| `research/stress/` | stress tests on the full data: reduced data, hostile requests, input variants, determinism, look-ahead |
 | `docs/contracts/` | output schema, data schema, model spec (reference outputs for the Rust↔Python parity test live in `tests/golden/`) |
 | `docs/` | method, calibration, performance, development audit log (`docs/AI_AUDIT_LOG.md`, required by the brief) |
 
@@ -89,9 +90,41 @@ No public source of credit ratings was available, so the "credit tier" is market
 
 `make train` (needs uv, cargo and the full raw data in `data/raw`; 462 s measured, `docs/PERFORMANCE.md`) rebuilds the residual corrector and the reference outputs from the research pipeline. It reproduces the shipped `src/artifacts/c4_model.json` and `tests/golden/c5_tail.csv` byte for byte. The Kalman filter parameters (`research/model/out/L2*_params.json`) are frozen: they were fitted on an earlier build of the cleaned panel (before the tax-free and odd-coupon fixes) at curve lag 1. `make -C research/model fit` repeats that procedure on the current panel and writes `*_refit_params.json` next to them without overwriting them. The optimiser is capped at 60 Nelder–Mead evaluations on a flat objective, so the refit lands near the frozen values but does not match them exactly.
 
-## Checks
+## Checks and stress tests
 
-The full public data set is in `data/raw` (see `data/raw/README.md`); it enables the parity test in `make check`, `make eval DATA=data/raw` on the full history and `make train`.
+The full public data set is in `data/raw` (see `data/raw/README.md`). Every command runs from the repository root; the fuzz and stress scripts need only the Python standard library.
 
-`make check`: fmt, clippy `-D warnings`, unit + invariant tests, Rust↔Python parity, Python data tests.
-`make eval`: walk-forward metrics. `make docker-cold`: timed cold build + run, 3 times.
+| Command | What it checks | Time |
+|---|---|---|
+| `./scripts/e2e.sh` (or `make e2e`) | One pass/fail table: `make check` (fmt, clippy `-D warnings`, unit and invariant tests, Rust↔Python parity, and the Python data and metric tests when their environments exist; see below), the `dist/engine` checksum, `make verify-dist` (rebuilds the binary from source and compares hashes), release build, full-data run, walk-forward evaluation against the published score, the fuzz suite and every `sh` block of this README | about 3 min |
+| `COLD=1 ./scripts/e2e.sh` | The above, plus both Docker options timed from an empty builder; fails if the median exceeds 180 s | depends on the network |
+| `python3 research/fuzz/run.py --bin dist/engine` | 92 corrupted inputs (trades 36, bond reports 19, curves 24, requests 11, plus control cases): BOM, CRLF, truncated, binary and empty files, missing folders and columns, NaN, ±inf, 1e400, negative and absurd values, impossible dates. Each case must exit 0, or 2 with an `error:` line and no output, never panic, satisfy invariants I1–I10 of `docs/contracts/output_schema.md` and return one row per request | about 1 min |
+| `python3 research/stress/run.py` | 32 checks on the full data: walk-forward coverage on reduced data (2025 only, last 60 trading days, 50% and 75% of trades removed, half the issuers removed; 90% coverage must stay within 0.87–0.94 and 95% within 0.93–0.975), hostile request files, input variants, byte-identical output for any `ENGINE_THREADS`, and no look-ahead (the output for a date equals the output on data cut at that date) | about 1 min |
+| `make eval DATA=data/raw` | Walk-forward metrics on the full history | seconds |
+| `make docker-cold` | Timed cold build and run, 3 times | depends on the network |
+
+`dist/engine` is a Linux x86-64 binary. On other systems build with `cargo build --release` and pass `--bin target/release/engine`.
+
+The Python data and metric tests in `make check` are reported as skipped until their environments exist. To include them (needs uv and network access the first time):
+
+```
+(cd research/data && uv run --frozen python build.py)   # environment + cleaned panel the data tests read, about 15 s
+(cd research/model && uv sync --frozen)
+```
+
+### Behaviour on unusual input
+
+| Input | Behaviour |
+|---|---|
+| A data folder missing, or no readable trades, curves or bond reports | Exit 2 with one `error:` line; nothing is written (an existing `predictions.csv` is left as it was) |
+| Malformed rows or files (bad dates, NaN, ±inf, negative or absurd values, truncated or binary files, missing columns) | Skipped and counted on stderr; the run continues |
+| CRLF line endings, UTF-8 BOM, rows in any order, stray non-data files, trade files with or without year folders | Byte-identical output |
+| A second copy of a day's trade file under another name | Read as more trades for that day (files are not deduplicated) |
+| Request ISIN in lower case or padded with spaces; date as `DD-Mon-YYYY` | Normalised |
+| Duplicate requests | One row each |
+| Unknown, malformed or non-corporate ISIN; invalid date; date before the issue date | `OUT_OF_SCOPE` row; invalid dates and dates before the issue date are also counted on stderr |
+| Valuation date after the last date in the data | Valued from the last curve and the trades up to that date |
+| Bond reports dated after the latest valuation date of the run | Ignored (point-in-time bond terms; a single-date run, such as the default run, uses no report dated after its date) |
+| Empty requests file / header-only requests file | Exit 2 / header-only output |
+| `ENGINE_THREADS` set to any value (invalid values fall back to the default) | Byte-identical output |
+| 256 MB memory and 1 CPU (`docker run --memory 256m --cpus 1`) | Full history in 4.4 s, output identical to an unrestricted run |

@@ -61,10 +61,11 @@ To price other data, add `-v /path/to/data:/data:ro` to `docker run` (or `DATA=/
 
 ### The prebuilt binary
 
-`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,055,648 bytes), built by `make dist`:
+`dist/engine` is a statically linked x86-64 executable for the baseline CPU (3,056,096 bytes), built by `make dist`:
 `docker build --platform linux/amd64 --no-cache` with `Dockerfile` (rustc 1.100.1, pinned image
 digest, `cargo build --release --locked --offline`, `-C target-feature=+crt-static`, no
-`target-cpu`), engine sources at `f017c71`, then copied out of the image.
+`target-cpu`) from the committed engine sources, then copied out of the image. `make verify-dist`
+rebuilds it and compares the hash.
 
 sha256: `ca6bec31ab75e52d4f39f32562528c03b4aa5deceed8bb44eecadf4fb44a212e` (`dist/SHA256SUMS`).
 
@@ -72,6 +73,15 @@ sha256: `ca6bec31ab75e52d4f39f32562528c03b4aa5deceed8bb44eecadf4fb44a212e` (`dis
 and compares. Two clean builds on one machine matched. Run `make dist` again after any change to the engine sources.
 
 On ARM hosts Option A runs under x86-64 emulation (not tested); Option B builds natively.
+
+### Small container: 256 MB, 1 CPU
+
+2026-12-06. The prebuilt image (Option A, `dist/engine` sha256 `ca6bec31...`) on `data/raw`, default
+requests, run with `docker run --platform linux/amd64 --memory 256m --memory-swap 256m --cpus 1`.
+
+| Runs | Engine time per run | Median | Output |
+|---|---|---|---|
+| 3 | 4.36 s, 4.34 s, 4.53 s | **4.36 s** | 3,695 rows, byte-identical to an unrestricted run |
 
 ## Cold timings (`make docker-cold`)
 

@@ -25,7 +25,7 @@ A CLI with a CSV contract (`docs/contracts/output_schema.md`): one row per reque
 - Grounded in 22 papers plus NSE's methodology (`docs/METHOD.md`).
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Ten invariants in `tests/invariants.rs`: lo95≤lo90≤point≤hi90≤hi95 (spread and price); one row per request, no NaN/infinity; consistent price, yield and spread; byte-identical output across runs and thread counts; no look-ahead: trades, curves or bond reports dated after the valuation date leave its rows unchanged. A 92-case fuzz suite (`research/fuzz/`: malformed quoting, invalid bytes, NaN/1e300, truncated JSON) passes, no panics.
+Ten invariants in `tests/invariants.rs`: lo95≤lo90≤point≤hi90≤hi95 (spread and price); one row per request, no NaN/infinity; consistent price, yield and spread; byte-identical output across runs and thread counts; no look-ahead: trades or curves dated after the valuation date, and bond reports dated after the run's latest valuation date, leave its rows unchanged. A 92-case fuzz suite (`research/fuzz/`: malformed quoting, invalid bytes, NaN/1e300, truncated JSON) passes, no panics. A 32-check stress suite (`research/stress/`: reduced data, hostile requests, input variants) passes; commands in README.md.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Walk-forward: six expanding half-year folds (2024H1–2026H2), 76,697 test trades, burn-in 2022–23. Interval score: 90% Winkler score, bp (width plus miss penalties; lower is better).
