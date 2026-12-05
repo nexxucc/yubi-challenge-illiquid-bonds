@@ -4,7 +4,7 @@ Budget: cold `docker build` + run < 180 s (brief); our target ≤ 120 s, median 
 
 ## Environment
 
-8 threads, 16 GB RAM, Arch Linux, Docker 29.10.1, rustc 1.100.1. Other workloads were running on the
+Intel i5-1155G7 (4 cores/8 threads), 16 GB RAM, Arch Linux, Docker 29.10.1, rustc 1.100.1. Other workloads were running on the
 machine during these measurements.
 
 ## Measured so far (2026-12-05)
@@ -75,17 +75,22 @@ On ARM hosts Option A runs under x86-64 emulation (not tested); Option B builds 
 
 ## Cold timings (`make docker-cold`)
 
-### Good and slow connections
+### Latest run, final engine
 
-Measured on 2026-12-05 in a separate session from the runs further down; per-run values, engine commit
-and link speed were not recorded here.
+2026-12-06, about 00:00 IST, engine sources `64a612e` (binary `35538c11...`), bundled sample, empty
+builder, good connection.
 
-| Option | Good connection | Slow link |
-|---|---|---|
-| A: `Dockerfile.prebuilt` | **23.4 s** (median of 3) | not measured |
-| B: `Dockerfile` | **69.4 s** | 527 s: **over the 180 s limit** (image pull 461.5 s, compile about 29 s) |
+| Option | Runs | Total per run | Result |
+|---|---|---|---|
+| A: `Dockerfile.prebuilt` | 3 | per-run totals not kept | **19.9 s** (median) |
+| B: `Dockerfile` | 1 | 85.1 s | **85.1 s** (toolchain layer download 26.1 s) |
 
-Option B meets the limit on a good connection only; its time is dominated by the toolchain download.
+Both are within the 180 s limit and the 120 s target on this connection.
+
+### Slow connection
+
+Earlier on 2026-12-05, a from-source build on a slow link took 527 s (**over the 180 s limit**: image
+pull 461.5 s, compile about 29 s). Option B depends mostly on the toolchain download.
 
 ### Earlier runs on a varying link
 
