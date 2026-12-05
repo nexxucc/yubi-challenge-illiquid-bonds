@@ -59,9 +59,9 @@ Optional `--requests` CSV: `valuation_date,isin`. Without it the engine values e
 
 ```
 raw CSV/JSON ──► io (skip-and-count bad rows) ──► panel: scope filter, clean price ↔ yield (ACT/365, annual-effective), spread over CCIL zero
-            ──► L2: two Kalman filters per day (own bond level; issuer level + tenor slope), blended by liquidity bucket
+            ──► spread model: two Kalman filters per day (own bond level; issuer level + tenor slope), blended by liquidity bucket
             ──► residual corrector: gradient-boosted trees fitted on the 2022–23 burn-in, then frozen
-            ──► L4: Mondrian conformal per (liquidity × risk group; tiers 3 and 4 separate) with adaptive (ACI) level and a volatility-regime multiplier
+            ──► calibration: conformal intervals per group (liquidity bucket × credit tier; the two riskiest tiers separate), adaptive conformal inference (ACI) and a volatility-regime multiplier
             ──► spread interval ──► price interval (monotone map) ──► predictions.csv
 ```
 
@@ -82,12 +82,12 @@ No public source of credit ratings was available, so the "credit tier" is market
 | `research/model/`, `research/eval/` | Python reference model, baselines, walk-forward evaluation, model-selection log (`research/eval/SELECTION.md`) |
 | `research/baselines/` | NSE-style valuation waterfall baseline |
 | `research/fuzz/` | adversarial-input fuzz suite for the engine |
-| `docs/contracts/` | output schema, data schema, model spec (golden parity files live with the tests) |
+| `docs/contracts/` | output schema, data schema, model spec (reference outputs for the Rust↔Python parity test live in `tests/golden/`) |
 | `docs/` | method, calibration, performance, development audit log (`docs/AI_AUDIT_LOG.md`, required by the brief) |
 
 ## Retraining
 
-`make train` (needs uv, cargo and the full raw data in `data/raw`; 462 s measured, `docs/PERFORMANCE.md`) rebuilds the residual corrector and the golden files from the research pipeline. It reproduces the shipped `src/artifacts/c4_model.json` and `tests/golden/c5_tail.csv` byte for byte. The Kalman filter parameters (`research/model/out/L2*_params.json`) are frozen: they were fitted on an earlier build of the cleaned panel (before the tax-free and odd-coupon fixes) at curve lag 1. `make -C research/model fit` repeats that procedure on the current panel and writes `*_refit_params.json` next to them without overwriting them. The optimiser is capped at 60 Nelder–Mead evaluations on a flat objective, so the refit lands near the frozen values but does not match them exactly.
+`make train` (needs uv, cargo and the full raw data in `data/raw`; 462 s measured, `docs/PERFORMANCE.md`) rebuilds the residual corrector and the reference outputs from the research pipeline. It reproduces the shipped `src/artifacts/c4_model.json` and `tests/golden/c5_tail.csv` byte for byte. The Kalman filter parameters (`research/model/out/L2*_params.json`) are frozen: they were fitted on an earlier build of the cleaned panel (before the tax-free and odd-coupon fixes) at curve lag 1. `make -C research/model fit` repeats that procedure on the current panel and writes `*_refit_params.json` next to them without overwriting them. The optimiser is capped at 60 Nelder–Mead evaluations on a flat objective, so the refit lands near the frozen values but does not match them exactly.
 
 ## Checks
 
