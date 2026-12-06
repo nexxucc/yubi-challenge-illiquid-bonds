@@ -6,7 +6,7 @@ Institution & Roll Number: Vellore Institute of Technology, Chennai | 23BRS1280
 
 GitHub Repository Link: https://github.com/nexxucc/yubi-challenge-illiquid-bonds
 
-Target Commit Hash: [FILL at freeze]
+Target Commit Hash: 038d2e3d9aa40144f33b255107ef430ea1b3cae3
 
 ## 1. Problem Definition
 Most Indian corporate bonds do not trade on a given day (median gap between trades 2 sessions, 90th percentile 25), yet holders need a daily fair value and its uncertainty. For any (date, ISIN) we estimate clean price, yield and spread with 90%/95% intervals, coverage tested out of sample.
